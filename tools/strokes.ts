@@ -1,0 +1,57 @@
+// 모의 플레이어가 긋는 선. 사람이 그을 법한 모양(지붕, 울타리, 바구니, 다리)을 무작위로 만든다.
+import type { Pt, Stage } from '../src/game/types.ts';
+import { Sim } from '../src/game/sim.ts';
+import { extend, length, smooth, blockedAt } from '../src/game/stroke.ts';
+import type { Solid } from '../src/game/physics.ts';
+
+export type Rnd = () => number;
+export interface Shape { cx: number; cy: number; rx: number; ry: number; a0: number; sw: number; p: number; tail0: number; tail1: number; rot: number }
+
+const R = (r: Rnd, a: number, b: number) => a + (b - a) * r();
+
+/** 하마를 둘러싼 (일그러진) 타원 호. 짧은 호는 지붕이나 바닥, 긴 호는 울타리가 된다. */
+export function randomShape(r: Rnd, st: Stage): Shape {
+  const h = st.hippo, k = r();
+  const base = { cx: h.x + R(r, -14, 14), cy: h.y + R(r, -10, 24), p: R(r, 0.75, 1), rot: R(r, -0.2, 0.2), tail0: 0, tail1: 0 };
+  if (k < 0.5) { const sw = R(r, 2.6, 5.9); return { ...base, rx: R(r, 40, 105), ry: R(r, 40, 100), a0: -Math.PI / 2 - sw / 2 + R(r, -0.6, 0.6), sw, tail0: r() < 0.3 ? R(r, 0, 40) : 0, tail1: r() < 0.3 ? R(r, 0, 40) : 0 }; }
+  if (k < 0.7) { const sw = R(r, 1.4, 5.6); return { ...base, rx: R(r, 40, 120), ry: R(r, 38, 80), a0: Math.PI / 2 - sw / 2 + R(r, -0.8, 0.8), sw }; } // 바구니
+  if (k < 0.85) return { ...base, rx: R(r, 42, 90), ry: R(r, 42, 90), a0: R(r, 0, 6.28), sw: R(r, 4.6, 6.1) }; // 거의 감싸기
+  const sw = R(r, 0.8, 2); // 다리: 넓고 납작한 바닥
+  return { ...base, rx: R(r, 90, 170), ry: R(r, 40, 130), a0: Math.PI / 2 - sw / 2 + R(r, -0.4, 0.4), sw, tail0: R(r, 0, 40), tail1: R(r, 0, 40) };
+}
+export function mutate(r: Rnd, s: Shape, k = 1): Shape {
+  const g = (v: number) => (r() + r() + r() - 1.5) * v * k;
+  return { cx: s.cx + g(12), cy: s.cy + g(12), rx: Math.max(38, s.rx + g(20)), ry: Math.max(38, s.ry + g(20)), a0: s.a0 + g(0.5), sw: Math.max(0.6, Math.min(6.15, s.sw + g(0.7))), p: Math.max(0.6, Math.min(1.1, s.p + g(0.1))), tail0: Math.max(0, s.tail0 + g(16)), tail1: Math.max(0, s.tail1 + g(16)), rot: s.rot + g(0.15) };
+}
+export function trace(s: Shape): Pt[] {
+  const out: Pt[] = [], n = 48, c = Math.cos(s.rot), q = Math.sin(s.rot);
+  const at = (t: number) => {
+    const X = Math.cos(t), Y = Math.sin(t);
+    const x = Math.sign(X) * Math.abs(X) ** s.p * s.rx, y = Math.sign(Y) * Math.abs(Y) ** s.p * s.ry;
+    return { x: s.cx + x * c - y * q, y: s.cy + x * q + y * c };
+  };
+  for (let i = 0; i <= n; i++) out.push(at(s.a0 + s.sw * i / n));
+  if (s.tail0 > 4) { const a = out[0], b = out[2], l = Math.hypot(a.x - b.x, a.y - b.y) || 1; out.unshift({ x: a.x + (a.x - b.x) / l * s.tail0, y: a.y + (a.y - b.y) / l * s.tail0 }); }
+  if (s.tail1 > 4) { const a = out[out.length - 1], b = out[out.length - 3], l = Math.hypot(a.x - b.x, a.y - b.y) || 1; out.push({ x: a.x + (a.x - b.x) / l * s.tail1, y: a.y + (a.y - b.y) / l * s.tail1 }); }
+  return out;
+}
+
+/** 화면에서 긋는 것과 같은 규칙으로 선을 만든다. 막힌 곳에 걸리면 그 앞뒤에서 멈추고 쓴다. */
+export function draw(path: Pt[], st: Stage, solids: Solid[]): Pt[] | null {
+  let i = 0;
+  while (i < path.length && blockedAt(path[i].x, path[i].y, st, solids)) i++;
+  if (i > path.length * 0.45) return null;
+  const raw: Pt[] = [{ ...path[i] }];
+  for (i++; i < path.length; i++) if (extend(raw, path[i], st, solids)) break;
+  if (i < path.length * 0.6) return null;
+  const len = length(raw);
+  if (len < 50) return null; // 잉크를 넘는 만큼은 게임에서처럼 끊긴다
+  return smooth(raw, st.ink, solids);
+}
+
+export function play(st: Stage, line: Pt[]): { win: boolean; t: number; why: string; sim: Sim } {
+  const sim = new Sim(st);
+  sim.start(line, length(line));
+  while (sim.phase === 'run') sim.step();
+  return { win: sim.phase === 'won', t: sim.t / st.time, why: sim.why, sim };
+}

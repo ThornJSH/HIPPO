@@ -1,0 +1,348 @@
+// 화면 흐름(첫 화면, 단계 고르기, 놀이)과 손가락 입력. DOM을 직접 만지지 않아 도구에서도 돌려 볼 수 있다.
+import { CHAPTERS, makeStage, STAGE_COUNT } from '../game/stages.ts';
+import { DT, Sim } from '../game/sim.ts';
+import type { Fish } from '../game/sim.ts';
+import { blockedAt, extend, length, MIN_LEN, smooth } from '../game/stroke.ts';
+import type { FishKind, Pt, Stage } from '../game/types.ts';
+import { circle, drawFish, drawHippo, FONT, INK, rr, star, txt } from '../render/art.ts';
+import type { Ctx, Images } from '../render/art.ts';
+import { Scene } from '../render/scene.ts';
+import { count, store } from '../save.ts';
+import type { Save } from '../save.ts';
+import type { Sound } from '../audio.ts';
+
+type Screen = 'title' | 'map' | 'play';
+interface Btn { x: number; y: number; w: number; h: number; id: string; fn: () => void }
+export interface Host { sound: Pick<Sound, 'play' | 'on' | 'unlock'>; buzz: (ms: number | number[]) => void; make: (w: number, h: number) => HTMLCanvasElement; test?: boolean }
+
+const WHY = {
+  fish: ['앗, 물렸어요!', '빈틈으로 피라니아가 들어왔어요'], fall: ['풍덩!', '하마가 아래로 떨어졌어요'], urchin: ['따끔!', '하마가 성게에 닿았어요'],
+  jelly: ['찌릿!', '하마가 해파리에 닿았어요'], rock: ['쿵!', '떨어지는 돌에 맞았어요'],
+};
+
+export class App {
+  c: Ctx; host: Host; save: Save; scene: Scene; img: Images;
+  screen: Screen = 'title';
+  t = 0;
+  // 화면 크기: 가로 400칸 기준. 위아래로 남는 만큼 vh가 늘어난다.
+  sw = 400; sh = 700; dpr = 1; s = 1; ox = 0; vh = 700; oy = 0;
+  st!: Stage; sim!: Sim;
+  no = 1;
+  fails: Record<number, number> = {};
+  chapter = 0;
+  private acc = 0;
+  private raw: Pt[] = [];
+  private line: Pt[] = [];
+  private lineLen = 0;
+  private bad = false;
+  private down: { x: number; y: number; at: number; btn: Btn | null; moved: boolean } | null = null;
+  private btns: Btn[] = [];
+  private pearl = 0; private gotPearl = false;
+  private intro = 0; private winT = 0; private loseT = 0; private hint = false; private slow = 1;
+  private bits = 0; private wasFull = false; private deny = 0; private lastTick = 0; private starSnd = 0;
+  private swim: { f: Fish; y: number; v: number }[] = [];
+
+  constructor(c: Ctx, img: Images, save: Save, host: Host) {
+    this.c = c; this.img = img; this.save = save; this.host = host; this.scene = new Scene(img, host.make);
+    host.sound.on = save.sound;
+    const ks: FishKind[] = ['red', 'mini', 'dash', 'smart', 'puff', 'red', 'mini'];
+    this.swim = ks.map((kind, i) => ({ y: 0.1 + i * 0.13, v: (i % 2 ? -1 : 1) * (34 + i * 7), f: { kind, b: { x: (i * 131) % 440, y: 0, vx: i % 2 ? -60 : 60, vy: 0 } as any, born: 0, ph: i * 1.7, recoil: 0, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0, dx: 1, dy: 0, face: 1 } }));
+    this.chapter = Math.floor((Math.min(save.last, STAGE_COUNT) - 1) / 10);
+    this.no = Math.min(save.last, STAGE_COUNT);
+    this.load(this.no); this.intro = 9;
+  }
+
+  resize(w: number, h: number, dpr: number) {
+    this.sw = w; this.sh = h; this.dpr = dpr;
+    this.s = Math.min(w / 400, h / 700);
+    this.vh = h / this.s; this.ox = (w / this.s - 400) / 2;
+    this.oy = (this.vh - 700) * 0.6; // 남는 높이는 위에 조금 더 준다
+  }
+
+  get unlocked() { if (this.save.open) return STAGE_COUNT; let m = 0; for (const k in this.save.stars) if (this.save.stars[k] & 1) m = Math.max(m, +k); return Math.min(STAGE_COUNT, m + 1); }
+  get total() { let n = 0; for (const k in this.save.stars) n += count(this.save.stars[k]); return n; }
+
+  private load(no: number) {
+    this.no = no; this.st = makeStage(no - 1); this.sim = new Sim(this.st); this.scene.reset(); this.scene.remember(this.sim);
+    this.raw = []; this.line = []; this.lineLen = 0; this.bad = false; this.acc = 0; this.pearl = 0; this.gotPearl = false;
+    this.winT = this.loseT = 0; this.hint = false; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
+  }
+  play(no: number) { this.load(no); this.intro = 0; this.screen = 'play'; this.hint = no === 1 && !this.save.stars[1]; /* 처음이면 따라 긋게 */ this.save.last = no; store(this.save); }
+  retry(hint = false) { const it = this.intro; this.load(this.no); this.intro = Math.max(it, 1.6); this.hint = hint; }
+
+  // ───────── 입력
+  private toStage(x: number, y: number): Pt { return { x: x / this.s - this.ox, y: y / this.s - this.oy }; }
+  pointer(type: 'down' | 'move' | 'up' | 'cancel', px: number, py: number) {
+    const u = { x: px / this.s - this.ox, y: py / this.s };
+    if (type === 'down') {
+      this.host.sound.unlock();
+      const b = this.btns.slice().reverse().find((q) => u.x >= q.x && u.x <= q.x + q.w && u.y >= q.y && u.y <= q.y + q.h) || null;
+      this.down = { x: px, y: py, at: this.t, btn: b, moved: false };
+      if (!b && this.screen === 'play') this.pen(this.toStage(px, py), true);
+      return;
+    }
+    if (!this.down) return;
+    if (Math.hypot(px - this.down.x, py - this.down.y) > 9) this.down.moved = true;
+    if (type === 'move') { if (!this.down.btn && this.screen === 'play') this.pen(this.toStage(px, py), false); return; }
+    const d = this.down; this.down = null;
+    if (type === 'cancel') { this.commit(); return; }
+    if (d.btn) { const q = d.btn; if (u.x >= q.x - 12 && u.x <= q.x + q.w + 12 && u.y >= q.y - 12 && u.y <= q.y + q.h + 12) { this.host.sound.play('tap'); q.fn(); } return; }
+    if (this.screen === 'map') { const dx = (px - d.x) / this.s; if (Math.abs(dx) > 50) this.page(dx < 0 ? 1 : -1); return; }
+    if (this.screen !== 'play') return;
+    if (this.sim.phase === 'run' && !d.moved && this.t - d.at < 0.35) { this.raw = []; this.line = []; this.lineLen = 0; this.yawn(); return; }
+    this.commit();
+  }
+  private yawn() {
+    if (!this.st.yawn) return;
+    if (this.sim.yawn()) { this.host.buzz(30); this.wasFull = false; } else this.deny = 0.4;
+  }
+  private get grafting() { return this.sim.phase === 'run' && this.raw.length > 0 && !!this.down && this.down.moved; }
+
+  private pen(p: Pt, first: boolean) {
+    const sim = this.sim;
+    if (sim.phase !== 'ready' && sim.phase !== 'run') return;
+    const left = sim.inkLeft;
+    if (sim.phase === 'run' && left < 14) return;
+    this.intro = Math.max(this.intro, 1.6);
+    if (!this.raw.length) {
+      this.bad = blockedAt(p.x, p.y, this.st, sim.w.solids, sim.hippo);
+      if (!this.bad) this.raw = [p];
+      else if (first && sim.phase === 'ready') this.host.sound.play('bad');
+      return;
+    }
+    if (this.lineLen >= left - 0.5) { this.bad = false; return; }
+    this.bad = extend(this.raw, p, this.st, sim.w.solids, sim.hippo);
+    if (this.bad) this.host.sound.play('bad');
+    this.line = smooth(this.raw, left, sim.w.solids);
+    const was = this.lineLen; this.lineLen = Math.min(left, length(this.line));
+    if (this.lineLen > was + 2) this.host.sound.play('draw', 1 - this.lineLen / this.st.ink);
+  }
+  private onPearl(p: Pt[]) { return p.some((q) => Math.hypot(q.x - this.st.pearl.x, q.y - this.st.pearl.y) < 17); }
+  private commit() {
+    const sim = this.sim, l = this.line, len = this.lineLen;
+    this.raw = []; this.line = []; this.lineLen = 0; this.bad = false;
+    if (sim.phase === 'ready') {
+      if (l.length < 2 || len < MIN_LEN) return;
+      sim.start(l, len); this.hint = false; this.host.sound.play('set'); this.host.buzz(12);
+    } else if (sim.phase === 'run' && l.length >= 2 && len >= 14) { sim.graft(l, len); this.host.buzz(12); } else return;
+    if (!this.gotPearl && this.onPearl(l)) { this.gotPearl = true; this.pearl = 0.01; this.host.sound.play('pearl'); this.scene.say(this.st.pearl.x, this.st.pearl.y - 20, '진주!', '#ffe3f4'); }
+  }
+  key(k: string) {
+    if (this.screen === 'play') {
+      if (k === 'r' || k === 'R') this.retry();
+      else if (k === 'Escape') this.screen = 'map';
+      else if (k === ' ') this.yawn();
+      else if (k === 'Enter' && this.winT > 1) this.next();
+    } else if (this.screen === 'map') { if (k === 'ArrowRight') this.page(1); if (k === 'ArrowLeft') this.page(-1); if (k === 'Escape') this.screen = 'title'; } else if (k === 'Enter' || k === ' ') this.play(this.no);
+  }
+  private page(d: number) { this.chapter = Math.max(0, Math.min(4, this.chapter + d)); }
+  private next() { if (this.no < STAGE_COUNT) this.play(this.no + 1); else { this.chapter = 4; this.screen = 'map'; } }
+
+  // ───────── 시간
+  tick(dtReal: number) {
+    const dt = Math.min(0.05, dtReal); this.t += dt; this.deny -= dt;
+    if (this.screen !== 'play') return;
+    const sim = this.sim; this.intro += dt;
+    const want = this.grafting ? 0.14 : this.loseT > 0 && this.loseT < 0.5 ? 0.25 : 1;
+    this.slow += (want - this.slow) * Math.min(1, dt * 22);
+    if (sim.phase !== 'ready') {
+      this.acc += dt * this.slow; let n = 0;
+      while (this.acc >= DT && n++ < 4) {
+        this.acc -= DT; this.scene.remember(sim);
+        if (sim.phase === 'run') sim.step(); else sim.coast();
+        this.noise();
+        this.scene.events(sim); sim.events.length = 0;
+      }
+      if (n > 4) this.acc = 0;
+    }
+    if (this.pearl > 0) this.pearl += dt * 2.5;
+    if (sim.phase === 'run') {
+      if (sim.gauge >= 1 && !this.wasFull) { this.wasFull = true; this.host.sound.play('full'); }
+      const s = Math.ceil(sim.left); if (s <= 3 && s !== this.lastTick && s > 0) { this.lastTick = s; this.host.sound.play('tick'); }
+    } else if (sim.phase === 'won') {
+      if (!this.winT) this.finish();
+      this.winT += dt; const q = Math.floor((this.winT - 1) / 0.28);
+      if (q >= 0 && q < 3 && q >= this.starSnd) { this.starSnd = q + 1; if (this.bits & (1 << q)) this.host.sound.play('star', q); }
+    } else if (sim.phase === 'lost') {
+      if (!this.loseT) { this.fails[this.no] = (this.fails[this.no] || 0) + 1; this.raw = []; this.line = []; this.lineLen = 0; }
+      this.loseT += dt;
+    }
+    this.scene.tick(dt * Math.max(0.3, this.slow));
+  }
+  private noise() {
+    const S = this.host.sound;
+    for (const e of this.sim.events) {
+      if (e.t === 'win') { S.play('win'); this.host.buzz([20, 40, 20]); }
+      else if (e.t === 'lose') { S.play('pop'); this.host.buzz(120); }
+      else if (e.t === 'doze' && e.v === 0) continue;
+      else S.play(e.t, e.v);
+    }
+  }
+  private finish() {
+    this.bits = 1 | (this.sim.used <= this.st.par + 0.5 ? 2 : 0) | (this.gotPearl ? 4 : 0);
+    const k = String(this.no); this.save.stars[k] = (this.save.stars[k] || 0) | this.bits;
+    this.save.last = Math.min(STAGE_COUNT, this.no + 1); this.fails[this.no] = 0; store(this.save);
+  }
+
+  // ───────── 그리기
+  draw() {
+    const c = this.c, k = this.dpr * this.s;
+    this.btns = [];
+    c.setTransform(k, 0, 0, k, 0, 0);
+    const W = this.sw / this.s, ch = this.screen === 'play' ? this.st.chapter : this.screen === 'map' ? this.chapter : 0;
+    this.scene.background(c, W, this.vh, ch, this.t);
+    c.translate(this.ox, 0);
+    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else this.stage(W);
+  }
+
+  private pill(x: number, y: number, w: number, h: number, col: string, r = 99) { const c = this.c; rr(c, x, y, w, h, r); c.fillStyle = col; c.fill(); }
+  /** 도톰한 단추 */
+  private button(id: string, x: number, y: number, w: number, h: number, label: string, col: [string, string], fn: () => void, size = 22) {
+    const c = this.c, on = this.down?.btn?.id === id, d = on ? 3 : 0;
+    rr(c, x, y + 5, w, h, 18); c.fillStyle = col[1]; c.fill(); c.lineWidth = 2.6; c.strokeStyle = INK; c.stroke();
+    rr(c, x, y + d, w, h, 18); c.fillStyle = col[0]; c.fill(); c.stroke();
+    rr(c, x + 7, y + 4 + d, w - 14, 5, 3); c.fillStyle = 'rgba(255,255,255,.4)'; c.fill();
+    txt(c, label, x + w / 2, y + h / 2 + 2 + d, size, '#fff', { stroke: col[1], sw: 4, max: w - 20 });
+    this.btns.push({ id, x, y, w, h: h + 5, fn });
+  }
+  private icon(id: string, x: number, y: number, kind: string, fn: () => void, r = 19) {
+    const c = this.c; circle(c, x, y, r); c.fillStyle = 'rgba(255,255,255,.92)'; c.fill(); c.lineWidth = 2.4; c.strokeStyle = INK; c.stroke();
+    c.save(); c.translate(x, y); c.lineWidth = 3.2; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath();
+    if (kind === 'back') { c.moveTo(3, -7); c.lineTo(-5, 0); c.lineTo(3, 7); c.stroke(); }
+    else if (kind === 'next') { c.moveTo(-3, -7); c.lineTo(5, 0); c.lineTo(-3, 7); c.stroke(); }
+    else if (kind === 'redo') { c.arc(0, 0, 7.5, -0.6, 4.3); c.stroke(); c.beginPath(); c.moveTo(2.4, -7.6); c.lineTo(7.2, -4.4); c.lineTo(7.8, -10); c.closePath(); c.fillStyle = INK; c.fill(); }
+    else if (kind === 'sound' || kind === 'mute') { c.moveTo(-8, -3); c.lineTo(-4, -3); c.lineTo(1, -7.5); c.lineTo(1, 7.5); c.lineTo(-4, 3); c.lineTo(-8, 3); c.closePath(); c.fillStyle = INK; c.fill(); c.beginPath(); if (kind === 'sound') { c.arc(1.5, 0, 5, -0.8, 0.8); c.moveTo(8.2, -5.6); c.arc(1.5, 0, 9, -0.7, 0.7); } else { c.moveTo(5, -4); c.lineTo(11, 4); c.moveTo(11, -4); c.lineTo(5, 4); } c.lineWidth = 2.3; c.stroke(); }
+    else if (kind === 'bulb') { c.arc(0, -2.5, 6.5, 2.4, 0.74); c.lineTo(2.8, 5); c.lineTo(-2.8, 5); c.closePath(); c.fillStyle = '#ffd84a'; c.fill(); c.lineWidth = 2.3; c.stroke(); c.beginPath(); c.moveTo(-2.4, 8.4); c.lineTo(2.4, 8.4); c.stroke(); }
+    c.restore(); this.btns.push({ id, x: x - r - 4, y: y - r - 4, w: r * 2 + 8, h: r * 2 + 8, fn });
+  }
+  private toggleSound = () => { this.save.sound = !this.save.sound; this.host.sound.on = this.save.sound; store(this.save); };
+
+  private title() {
+    const c = this.c, h = this.vh, t = this.t, top = h * 0.13;
+    for (const q of this.swim) { const X = ((q.f.b.x + q.v * t) % 480 + 480) % 480 - 40; q.f.b.vx = q.v; drawFish(c, q.f, X, h * (0.1 + q.y * 0.8), { red: 15, mini: 10, dash: 16, smart: 15, puff: 15, big: 30 }[q.f.kind], t, { x: X + q.v, y: 0 }); }
+    txt(c, '아기 하마', 200, top, 58, '#fff', { stroke: INK, sw: 13 }); txt(c, '구하기', 200, top + 62, 58, '#ffd84a', { stroke: INK, sw: 13 });
+    drawHippo(c, this.img.hippo, 200, h * 0.46 + Math.sin(t * 1.6) * 8, 96, t, { tilt: Math.sin(t * 1.1) * 0.06, yawn: t % 7 > 5.9 ? 0.9 - (t % 7 - 5.95) : 0 });
+    const y = h * 0.7, n = this.save.last, fresh = !Object.keys(this.save.stars).length;
+    this.button('go', 70, y, 260, 60, fresh ? '시작하기' : `${n}단계 이어하기`, ['#ff6f8f', '#b3294f'], () => this.play(n), 27);
+    this.button('map', 70, y + 78, 260, 50, '단계 고르기', ['#2fb5d8', '#12708f'], () => { this.screen = 'map'; }, 22);
+    star(c, 158, y + 158, 11, true); txt(c, `${this.total} / ${STAGE_COUNT * 3}`, 176, y + 159, 20, '#fff', { align: 'left', stroke: INK, sw: 5 });
+    this.icon('snd', 372, 30, this.save.sound ? 'sound' : 'mute', this.toggleSound);
+  }
+
+  private map() {
+    const c = this.c, h = this.vh, ch = this.chapter, un = this.unlocked;
+    this.icon('back', 28, 32, 'back', () => { this.screen = 'title'; });
+    star(c, 308, 32, 10, true); txt(c, `${this.total}/${STAGE_COUNT * 3}`, 324, 33, 18, '#fff', { align: 'left', stroke: INK, sw: 5 });
+    txt(c, `${ch + 1}장`, 200, 58, 20, '#ffd84a', { stroke: INK, sw: 6 }); txt(c, CHAPTERS[ch].name, 200, 88, 32, '#fff', { stroke: INK, sw: 8, max: 250 });
+    if (ch > 0) this.icon('pv', 36, 88, 'back', () => this.page(-1)); if (ch < 4) this.icon('nx', 364, 88, 'next', () => this.page(1));
+    const y0 = 150, gap = (h - y0 - 84) / 9, pos = (i: number) => ({ x: 200 + Math.sin(i * 1.05 + 0.5) * 118, y: y0 + (9 - i) * gap });
+    c.save(); c.lineCap = 'round'; c.lineJoin = 'round'; for (const [w, col] of [[15, 'rgba(18,48,60,.5)'], [8, 'rgba(255,255,255,.75)']] as [number, string][]) { c.lineWidth = w; c.strokeStyle = col; if (w === 8) c.setLineDash([1, 15]); c.beginPath(); for (let i = 0; i <= 36; i++) { const p = pos(i / 4); c.lineTo(p.x, p.y); } c.stroke(); } c.restore();
+    for (let i = 0; i < 10; i++) {
+      const no = ch * 10 + i + 1, p = pos(i), open = no <= un, bits = this.save.stars[no] || 0, boss = i === 9, r = boss ? 27 : 23, now = no === Math.min(un, this.save.last);
+      if (now) { circle(c, p.x, p.y, r + 6 + Math.sin(this.t * 4) * 2); c.fillStyle = 'rgba(255,255,255,.55)'; c.fill(); }
+      circle(c, p.x, p.y + 4, r); c.fillStyle = INK; c.fill(); circle(c, p.x, p.y, r); c.fillStyle = !open ? '#8197a3' : bits & 1 ? '#5cc04a' : boss ? '#e0453a' : '#ff9d2b'; c.fill(); c.lineWidth = 2.8; c.strokeStyle = INK; c.stroke();
+      if (open) txt(c, String(no), p.x, p.y + 1, boss ? 25 : 22, '#fff', { stroke: INK, sw: 5 });
+      else { c.lineWidth = 3; c.strokeStyle = '#dfe8ec'; c.beginPath(); c.arc(p.x, p.y - 3, 5, Math.PI, 0); c.stroke(); rr(c, p.x - 8, p.y - 3, 16, 12, 3); c.fillStyle = '#dfe8ec'; c.fill(); }
+      const side = p.x > 200 ? -1 : 1;
+      if (bits & 1) for (let k = 0; k < 3; k++) star(c, p.x + (k - 1) * 14, p.y + r + 3, 6.5, !!(bits & (1 << k)), 'rgba(18,48,60,.55)');
+      if (open) txt(c, makeStage(no - 1).name, p.x + side * (r + 9), p.y, 16, '#fff', { align: side > 0 ? 'left' : 'right', stroke: INK, sw: 5, max: side > 0 ? 395 - p.x - r - 9 : p.x - r - 14 });
+      if (open) this.btns.push({ id: 'n' + no, x: p.x - r - 3, y: p.y - r - 3, w: r * 2 + 6, h: r * 2 + 10, fn: () => this.play(no) });
+    }
+    if (this.host.test) { const s = this.save.open ? '모든 단계 열림' : '모든 단계 열기 (시험용)'; this.pill(110, h - 38, 180, 28, 'rgba(18,48,60,.7)'); txt(c, s, 200, h - 23, 15, '#fff'); this.btns.push({ id: 'open', x: 105, y: h - 42, w: 190, h: 40, fn: () => { this.save.open = !this.save.open; store(this.save); } }); }
+  }
+
+  private stage(W: number) {
+    const c = this.c, sim = this.sim, t = this.t, sk = this.scene.shake;
+    c.save(); c.translate(Math.sin(t * 71) * sk, this.oy + Math.cos(t * 83) * sk);
+    // 화면이 세로로 길거나 가로로 넓을 때 바닥이 떠 보이지 않게 아래를 채운다
+    if (this.st.blocks.some((b) => b.kind === 'floor' && b.w > 380)) { c.fillStyle = '#60727f'; c.fillRect(-this.ox - 10, 690, W + 20, this.vh); }
+    const k = sim.phase === 'ready' ? 1 : Math.min(1, this.acc / DT);
+    if (!this.st.blocks.some((b) => b.kind === 'floor' && b.w > 380)) this.abyss(W);
+    if (sim.phase === 'ready' && this.down && !this.down.btn) { // 그을 수 없는 곳
+      c.save(); c.lineWidth = 2; c.setLineDash([5, 6]); c.strokeStyle = this.bad ? 'rgba(255,90,70,.95)' : 'rgba(255,255,255,.4)';
+      for (const n of this.st.nests) { circle(c, n.x, n.y, 50); c.stroke(); } circle(c, this.st.hippo.x, this.st.hippo.y, 36); c.stroke(); c.restore();
+    }
+    this.scene.draw(c, sim, k, t, { pearl: this.pearl, loseT: this.loseT, winT: this.winT, hint: this.hint && sim.phase === 'ready' ? 1 : 0, preview: this.line.length > 1 ? { p: this.line, bad: this.bad } : null });
+    c.restore();
+    if (this.ox > 2) for (const [x, w] of [[-this.ox, this.ox], [400, this.ox]]) { c.fillStyle = 'rgba(8,26,40,.42)'; c.fillRect(x, 0, w, this.vh); c.fillStyle = 'rgba(255,255,255,.35)'; c.fillRect(x < 0 ? -2 : 400, 0, 2, this.vh); } // PC에서는 놀이판 양옆을 가라앉힌다
+    if (this.grafting) { c.fillStyle = 'rgba(40,20,90,.22)'; c.fillRect(-this.ox, 0, W, this.vh); txt(c, '느린 화면! 덧그리는 중', 200, this.oy + 100, 21, '#fff', { stroke: INK, sw: 6 }); }
+    this.hud();
+    if (this.winT > 0.95) this.panelWin(); else if (this.loseT > 0.75) this.panelLose();
+  }
+  /** 바닥이 없는 곳의 소용돌이 */
+  private abyss(W: number) {
+    const c = this.c, y = 690, g = c.createLinearGradient(0, y - 60, 0, y + 60); g.addColorStop(0, 'rgba(10,20,50,0)'); g.addColorStop(1, 'rgba(10,16,44,.92)'); c.fillStyle = g; c.fillRect(-this.ox, y - 60, W, this.vh - y + 60);
+    c.strokeStyle = 'rgba(190,225,255,.4)'; c.lineWidth = 3; c.lineCap = 'round';
+    for (let r = 0; r < 3; r++) { c.beginPath(); for (let x = -this.ox; x <= W - this.ox; x += 12) { const Y = y - 22 + r * 17 + Math.sin(x * 0.045 + this.t * (2.4 - r * 0.5) + r * 2) * 5; x === -this.ox ? c.moveTo(x, Y) : c.lineTo(x, Y); } c.stroke(); }
+  }
+
+  private hud() {
+    const c = this.c, sim = this.sim, st = this.st, t = this.t, y = 29;
+    this.icon('menu', 26, y, 'back', () => { this.chapter = st.chapter; this.screen = 'map'; });
+    this.icon('redo', 374, y, 'redo', () => this.retry());
+    this.icon('snd', 330, y, this.save.sound ? 'sound' : 'mute', this.toggleSound);
+    // 단계
+    rr(c, 54, y - 19, 128, 38, 19); c.fillStyle = 'rgba(18,48,60,.82)'; c.fill();
+    c.font = `25px ${FONT}`; const big = `${this.no}단계`, w = c.measureText(big).width, x0 = 118 - (w + 34) / 2;
+    txt(c, big, x0, y + 1, 25, '#ffd84a', { align: 'left' }); txt(c, `/ ${STAGE_COUNT}`, x0 + w + 5, y + 4, 15, 'rgba(255,255,255,.8)', { align: 'left' });
+    // 남은 시간
+    const run = sim.phase !== 'ready', left = run ? sim.left : st.time, hot = run && left <= 3 && sim.phase === 'run';
+    rr(c, 190, y - 19, 112, 38, 19); c.fillStyle = hot ? '#d8392c' : 'rgba(18,48,60,.82)'; c.fill();
+    c.save(); c.translate(212, y); c.strokeStyle = 'rgba(255,255,255,.3)'; c.lineWidth = 4.5; circle(c, 0, 0, 10); c.stroke(); c.strokeStyle = '#7fe0ff'; c.lineCap = 'round'; c.beginPath(); c.arc(0, 0, 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, left / st.time)); c.stroke(); c.restore();
+    txt(c, run ? left.toFixed(1) : `${st.time}`, 262, y + 1, 23, '#fff', { align: 'center' });
+    // 잉크
+    const bx = 40, bw = 334, by = 56, f = Math.max(0, (sim.inkLeft - this.lineLen) / st.ink), px = bx + bw * (1 - st.par / st.ink), over = sim.used + this.lineLen > st.par + 0.5;
+    rr(c, bx, by, bw, 13, 7); c.fillStyle = 'rgba(18,48,60,.72)'; c.fill();
+    if (f > 0.01) { rr(c, bx + 2, by + 2, Math.max(9, (bw - 4) * f), 9, 5); c.fillStyle = f < 0.15 ? '#ff7a5c' : '#c3ec4e'; c.fill(); }
+    c.save(); c.translate(24, by + 6); c.rotate(0.7); c.lineWidth = 1.8; c.strokeStyle = INK; rr(c, -3.6, -11, 7.2, 15, 2); c.fillStyle = '#ffd84a'; c.fill(); c.stroke(); c.beginPath(); c.moveTo(-3.6, 4); c.lineTo(0, 11); c.lineTo(3.6, 4); c.closePath(); c.fillStyle = '#fff'; c.fill(); c.stroke(); c.restore();
+    if (sim.phase === 'ready' && st.par < st.ink) { c.fillStyle = '#fff'; c.fillRect(px - 1, by - 1, 2, 15); } star(c, sim.phase === 'ready' ? Math.max(bx + 4, px) : bx + bw - 8, by + 6, 7.5, !over, 'rgba(255,255,255,.55)');
+    // 안내, 힌트, 하품
+    const bot = this.oy + 700 > this.vh - 4 ? this.vh : Math.min(this.vh, this.oy + 700 + 30), ty = bot - 29;
+    if (sim.phase === 'ready') {
+      const canHint = (this.fails[this.no] || 0) >= 2 && st.hint.length > 0, s = this.hint ? '흰 점선을 따라 그어 보세요' : st.tip || '선을 그으면 피라니아가 나와요', x1 = canHint ? 60 : 14;
+      rr(c, x1, ty - 18, 386 - x1, 36, 18); c.fillStyle = 'rgba(18,48,60,.78)'; c.fill(); txt(c, s, (x1 + 386) / 2, ty + 1, 18, '#fff', { max: 356 - x1 });
+      if (canHint) this.icon('hint', 34, ty, 'bulb', () => { this.hint = !this.hint; });
+    } else if (sim.phase === 'run') {
+      const ink = Math.floor(sim.inkLeft);
+      if (st.yawn) {
+        const g = sim.gauge, full = g >= 1, X = 130, w2 = 140, q = full ? 1 + Math.sin(t * 9) * 0.035 : 1, dx = this.deny > 0 ? Math.sin(t * 60) * 3 : 0;
+        c.save(); c.translate(200 + dx, ty); c.scale(q, q); c.translate(-200, -ty);
+        rr(c, X, ty - 20, w2, 40, 20); c.fillStyle = 'rgba(18,48,60,.85)'; c.fill(); c.save(); c.clip(); c.fillStyle = full ? '#ffb52e' : '#d98a4a'; c.fillRect(X, ty - 20, w2 * g, 40); c.restore(); rr(c, X, ty - 20, w2, 40, 20); c.lineWidth = 3; c.strokeStyle = full ? '#fff' : 'rgba(255,255,255,.55)'; c.stroke();
+        txt(c, full ? '톡! 하품하기' : '하품 모으는 중', 200, ty + 1, full ? 21 : 17, '#fff', { stroke: INK, sw: 4 }); c.restore();
+        if (full) this.btns.push({ id: 'yawn', x: X, y: ty - 24, w: w2, h: 48, fn: () => this.yawn() });
+      }
+      if (ink >= 30 && !this.grafting) txt(c, '그어서 덧그리기', st.yawn ? 66 : 200, ty + 1, st.yawn ? 15 : 18, '#fff', { stroke: INK, sw: 5, max: 118 });
+    }
+    // 시작 글자
+    if (this.intro < 1.9 && sim.phase === 'ready' && !this.raw.length) {
+      const a = Math.min(1, this.intro * 5, (1.9 - this.intro) * 3), z = 1 + Math.max(0, 0.25 - this.intro) * 1.6, Y = this.oy + 300;
+      c.save(); c.globalAlpha = Math.max(0, a); c.translate(200, Y); c.scale(z, z); c.fillStyle = 'rgba(18,48,60,.62)'; c.fillRect(-200 - this.ox, -58, 400 + this.ox * 2, 116);
+      txt(c, `${st.chapter + 1}장 ${CHAPTERS[st.chapter].name}`, 0, -38, 16, '#bdeefb'); txt(c, `${this.no}단계`, 0, -6, 44, '#ffd84a', { stroke: INK, sw: 9 }); txt(c, st.name, 0, 36, 25, '#fff', { stroke: INK, sw: 6 }); c.restore();
+    }
+  }
+
+  private card(y: number, h: number, a: number) {
+    const c = this.c; c.fillStyle = `rgba(8,26,40,${0.45 * a})`; c.fillRect(-this.ox, 0, 400 + this.ox * 2, this.vh);
+    c.globalAlpha = a; rr(c, 34, y + 7, 332, h, 28); c.fillStyle = INK; c.fill(); rr(c, 34, y, 332, h, 28); c.fillStyle = '#fffaf0'; c.fill(); c.lineWidth = 3.4; c.strokeStyle = INK; c.stroke();
+  }
+  private panelWin() {
+    const c = this.c, u = this.winT - 0.95, a = Math.min(1, u * 5), h = 334, y = (this.vh - h) / 2 + (1 - a) * 30;
+    c.save(); this.card(y, h, a);
+    txt(c, this.no === STAGE_COUNT ? '모두 지켜 냈어요!' : `${this.no}단계 지켰어요!`, 200, y + 40, 31, '#2c8a3a', { max: 300 });
+    for (let k = 0; k < 3; k++) { const q = Math.max(0, Math.min(1, (u - 0.05 - k * 0.28) * 5)), on = !!(this.bits & (1 << k)); star(c, 200 + (k - 1) * 84, y + 100 - (k === 1 ? 8 : 0), 27, false); if (on && q > 0) star(c, 200 + (k - 1) * 84, y + 100 - (k === 1 ? 8 : 0), 27 * (1.5 - 0.5 * q), true); }
+    const L: [string, string, boolean][] = [['끝까지 지키기', `${this.st.time}초`, true], ['잉크 아끼기', `${Math.round(this.sim.used)} / ${this.st.par}`, !!(this.bits & 2)], ['진주 지나가기', this.bits & 4 ? '찾았어요' : '아직', !!(this.bits & 4)]];
+    L.forEach(([n, v, on], i) => { const Y = y + 154 + i * 27; star(c, 76, Y - 1, 8, on); txt(c, n, 94, Y, 18, INK, { align: 'left' }); txt(c, v, 336, Y, 18, on ? '#2c8a3a' : '#8a96a0', { align: 'right' }); });
+    this.button('next', 60, y + 240, 176, 56, this.no === STAGE_COUNT ? '단계 고르기' : '다음 단계', ['#5cc04a', '#2a7a24'], () => this.next(), 25);
+    this.button('again', 250, y + 240, 90, 56, '다시', ['#2fb5d8', '#12708f'], () => this.retry(), 21);
+    c.restore();
+  }
+  private panelLose() {
+    const c = this.c, u = this.loseT - 0.75, a = Math.min(1, u * 6), can = (this.fails[this.no] || 0) >= 2 && this.st.hint.length > 0, h = can ? 268 : 206, y = (this.vh - h) / 2 + (1 - a) * 30, [A, B] = WHY[this.sim.why];
+    c.save(); this.card(y, h, a);
+    txt(c, A, 200, y + 42, 33, '#d8392c'); txt(c, B, 200, y + 78, 18, INK, { max: 296 }); 
+    const near = this.sim.left; txt(c, near < 2.5 ? `${near.toFixed(1)}초만 더 버티면 됐어요` : `${this.sim.t.toFixed(1)}초 버텼어요`, 200, y + 104, 17, '#5b6d78');
+    this.button('retry', 60, y + 126, 280, 54, '다시 하기', ['#ff9d2b', '#a85a05'], () => this.retry(), 25);
+    if (can) this.button('hint', 60, y + 194, 280, 46, '힌트 보고 하기', ['#9b5be0', '#5a2c94'], () => this.retry(true), 20);
+    c.restore();
+  }
+}

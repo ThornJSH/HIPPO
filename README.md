@@ -1,20 +1,21 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# 아기 하마 구하기
 
-# Run and deploy your AI Studio app
+덩굴 선을 그어 아기 하마를 피라니아 떼에게서 지키는 웹 게임입니다. 휴대폰 세로 화면에 맞췄고 PC에서도 됩니다.
 
-This contains everything you need to run your app locally.
+- **50단계, 5장**: 단계가 고정되어 있고 장이 넘어갈수록 어려워집니다.
+- **덧그리기**: 막는 중에도 선을 더 그을 수 있습니다. 긋는 동안 화면이 느려지고, 닿은 덩굴에 접붙습니다.
+- **옮는 하품**: 게이지가 차면 화면을 톡 누릅니다. 하마가 하품하고, 피라니아끼리 하품이 옮아 잠듭니다.
+- **별 셋**: 지키기, 잉크 아끼기, 진주 지나가기.
 
-View your app in AI Studio: https://ai.studio/apps/drive/1mKFdHmLbn_pt4IGJJkxmkCJWsAow77Km
+## 돌려 보기
 
-## Run Locally
+```
+npm install
+npm run dev      # http://localhost:3000/HIPPO/
+npm test         # 50단계가 모두 깨지는지, 난이도 순서가 맞는지 점검
+npm run single   # 파일 하나로 된 시험용 게임(dist-single/hippo.html)
+```
 
-**Prerequisites:**  Node.js
+코드 구조와 단계 고치는 법은 [개발노트.md](개발노트.md)에 있습니다.
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+글꼴은 Jua(SIL Open Font License 1.1, `public/assets/jua-OFL.txt`)입니다.

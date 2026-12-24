@@ -1,0 +1,117 @@
+// 단계별 난이도 맞추기: node tools/tune.ts [단계번호...]   (번호가 없으면 전부)
+//  1) "배우는 모의 플레이어" 여러 명이 단계를 깰 때까지 몇 번 시도하는지 재고,
+//     그 횟수가 목표 곡선에 오도록 물고기 수·속도·잉크를 정한다.
+//  2) 손떨림이 있어도 이기는 선을 찾아 힌트로 적고, 그 선 위에 진주를 놓고, 잉크 별 기준을 정한다.
+import { fork } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { cpus } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import type { Pt, Stage, Tuned } from '../src/game/types.ts';
+import { makeStage, STAGE_COUNT } from '../src/game/stages.ts';
+import { Sim, rng } from '../src/game/sim.ts';
+import { length } from '../src/game/stroke.ts';
+import { draw, mutate, play, randomShape, trace } from './strokes.ts';
+import type { Rnd, Shape } from './strokes.ts';
+
+const OUT = fileURLToPath(new URL('../src/game/tuned.json', import.meta.url));
+const CAP = 40;
+
+/** 목표: 평균 몇 번 만에 깨는가. 장이 바뀌면 숨을 돌리고, 대왕 단계는 솟는다. */
+export function target(no: number): number {
+  const i = no - 1, k = i % 10;
+  const base = 1.3 * Math.exp(Math.log(9) * i / 49);
+  return Math.max(1.1, base * (k === 0 ? 0.6 : k === 1 ? 0.75 : k === 9 ? 1.35 : 0.85 + k * 0.035));
+}
+
+/** 앞서 가장 오래 버틴 선을 조금씩 고쳐 가며 다시 해 보는 플레이어 */
+function learner(st: Stage, r: Rnd, cap: number, keep?: (s: Shape, l: Pt[]) => void): number {
+  const solids = new Sim(st).w.solids;
+  let best: Shape | null = null, bt = -1;
+  for (let n = 1; n <= cap; n++) {
+    let s: Shape, l: Pt[] | null = null, guard = 0;
+    do { s = best && n > 2 && r() < 0.8 ? mutate(r, best) : randomShape(r, st); l = draw(trace(s), st, solids); } while (!l && guard++ < 200);
+    if (!l) continue;
+    const p = play(st, l);
+    if (p.win) { keep?.(s, l); return n; }
+    if (p.t > bt) { bt = p.t; best = s; }
+  }
+  return cap;
+}
+export function attempts(st: Stage, players: number, seed: number, keep?: (s: Shape, l: Pt[]) => void): number {
+  let sum = 0;
+  for (let i = 0; i < players; i++) sum += Math.log(learner(st, rng(seed * 100 + i), CAP, keep));
+  return Math.exp(sum / players);
+}
+const params = (d: number) => ({ speed: +(0.72 + 0.8 * d).toFixed(3), count: +(0.7 + 1.0 * d).toFixed(3), ink: Math.round((440 - 235 * d) / 5) * 5 });
+
+function tuneOne(no: number): Tuned & { got: number; want: number; d: number } {
+  const i = no - 1, want = target(no);
+  const top = Math.min(1, 0.3 + 0.022 * no); // 앞 단계는 정신없지 않게
+  let lo = 0, hi = top, d = top / 2, best = { d: top / 2, got: 0, e: 9 };
+  for (let it = 0; it < 6; it++) {
+    const got = attempts(makeStage(i, params(d)), 14, no * 10 + it), e = Math.abs(Math.log(got / want));
+    if (e < best.e) best = { d, got, e };
+    if (got < want) lo = d; else hi = d;
+    d = (lo + hi) / 2;
+  }
+  const P = params(best.d);
+  let st = makeStage(i, { ...P, pearl: { x: -99, y: -99 } });
+  const solids = new Sim(st).w.solids, r = rng(no * 31);
+  // 이기는 선 모으기
+  const wins: { s: Shape; l: Pt[]; len: number }[] = [];
+  const add = (s: Shape, l: Pt[]) => { wins.push({ s, l, len: length(l) }); };
+  for (let k = 0; k < 40 && wins.length < 10; k++) learner(st, rng(no * 1000 + k), CAP, add);
+  for (let k = 0; k < 110 && wins.length && wins.length < 50; k++) {
+    const s = mutate(r, wins[Math.floor(r() * wins.length)].s, 0.8), l = draw(trace(s), st, solids);
+    if (l && play(st, l).win) add(s, l);
+  }
+  // 손떨림에도 버티는 정도
+  const robust = (s: Shape) => {
+    let ok = 0;
+    for (let k = 0; k < 8; k++) { const l = draw(trace({ ...s, cx: s.cx + (r() - 0.5) * 9, cy: s.cy + (r() - 0.5) * 9, rx: s.rx * (0.97 + r() * 0.06), ry: s.ry * (0.97 + r() * 0.06) }), st, solids); if (l && play(st, l).win) ok++; }
+    return ok / 8;
+  };
+  const cand = wins.sort((a, b) => a.len - b.len).slice(0, 24).map((w) => ({ ...w, rb: robust(w.s) }));
+  cand.sort((a, b) => (b.rb - b.len / 1500) - (a.rb - a.len / 1500));
+  // 게임에 적히는 성긴 점으로 다시 그어도 이기는 선만 힌트로 쓴다
+  const thin = (l: Pt[]) => { const o: Pt[] = []; for (let k = 0; k < l.length; k += 3) o.push({ x: Math.round(l[k].x), y: Math.round(l[k].y) }); if ((l.length - 1) % 3) { const e = l[l.length - 1]; o.push({ x: Math.round(e.x), y: Math.round(e.y) }); } return o; };
+  const h = cand.map((v) => ({ ...v, thin: thin(v.l) })).find((v) => { const l = draw(v.thin, st, solids); return l && play(st, l).win && (v.l = l); });
+  let pearl = { x: -99, y: -99 }, par = P.ink;
+  if (h) {
+    par = Math.min(P.ink, Math.ceil((h.len * 1.1 + 6) / 5) * 5);
+    // 진주: 힌트 선 위에서 다른 승리 선들이 잘 지나지 않는 곳
+    let bs = 9;
+    for (let k = Math.floor(h.l.length * 0.12); k < h.l.length * 0.88; k++) {
+      const p = h.l[k]; if (p.y < 90 || p.x < 16 || p.x > 384 || p.y > 632) continue;
+      const cover = wins.filter((w) => w.l.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 20)).length / wins.length;
+      const edge = Math.abs(k / h.l.length - 0.5) * 0.15;
+      if (cover + edge < bs) { bs = cover + edge; pearl = { x: Math.round(p.x), y: Math.round(p.y) }; }
+    }
+  }
+  const hint: number[] = [];
+  if (h) for (const p of h.thin) hint.push(p.x, p.y);
+  let w = 0, c = 0;
+  st = makeStage(i, P);
+  while (c < 60) { const l = draw(trace(randomShape(r, st)), st, solids); if (!l) continue; c++; if (play(st, l).win) w++; }
+  return { ...P, par, pearl, hint, rate: Math.round(100 * w / c), got: best.got, want, d: best.d, ...(h ? { rb: h.rb } : { rb: 0 }) } as any;
+}
+
+if (process.env.TUNE_WORKER) {
+  process.on('message', (no: number) => { process.send!({ no, r: tuneOne(no) }); });
+} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const list = process.argv.slice(2).map(Number).filter(Boolean), todo = list.length ? list : Array.from({ length: STAGE_COUNT }, (_, i) => i + 1);
+  const all = JSON.parse(readFileSync(OUT, 'utf8'));
+  const save = () => writeFileSync(OUT, '{\n' + Object.keys(all).map(Number).sort((a, b) => a - b).map((k) => `"${k}": ${JSON.stringify(all[k])}`).join(',\n') + '\n}\n');
+  let open = 0;
+  for (let k = 0; k < Math.min(cpus().length, todo.length); k++) {
+    const p = fork(fileURLToPath(import.meta.url), { env: { ...process.env, TUNE_WORKER: '1' } }); open++;
+    const next = () => { const n = todo.shift(); if (n) p.send(n); else { p.kill(); if (!--open) { save(); } } };
+    p.on('message', (m: any) => {
+      const { got, want, d, rb, ...t } = m.r;
+      all[m.no] = { ...t, tries: +got.toFixed(1) }; save();
+      console.log(String(m.no).padStart(2), makeStage(m.no - 1).name, `목표 ${want.toFixed(1)}번 → ${got.toFixed(1)}번`, `세기 ${d.toFixed(2)}`, `무작위 ${t.rate}%`, `힌트 안정 ${Math.round(rb * 100)}%`, `잉크 ${t.par}/${t.ink}`);
+      next();
+    });
+    next();
+  }
+}
