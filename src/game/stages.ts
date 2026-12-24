@@ -1,8 +1,10 @@
 // 50단계 배치. 가로 400, 세로 700 좌표이고 바닥 윗면은 y=640이다.
 // 여기에는 사람이 짠 모양만 적는다. 물고기 수·속도·잉크·진주·힌트는
 // tools/tune.ts가 모의 플레이로 정해 tuned.json에 적는다(배치를 바꾸면 다시 돌릴 것).
-import type { Block, Layout, Nest, Stage, Tuned } from './types.ts';
-import tuned from './tuned.json' with { type: 'json' };
+import type { Block, Free, Layout, Level, Nest, Stage, Tuned } from './types.ts';
+import normal from './tuned.json' with { type: 'json' };
+import easy from './tuned-easy.json' with { type: 'json' };
+import hard from './tuned-hard.json' with { type: 'json' };
 
 const fl = (x1: number, x2: number, y = 640): Block => ({ x: (x1 + x2) / 2, y: (y + 745) / 2, w: x2 - x1, h: 745 - y, kind: 'floor' });
 const b = (x: number, y: number, w: number, h: number, o: Partial<Block> = {}): Block => ({ x, y, w, h, ...o });
@@ -35,7 +37,7 @@ export const LAYOUTS: Layout[] = [
   { name: '영차, 힘을 합쳐', tip: '모여서 선을 들어올려요! 하품하거나 덧그어 막아요', time: 10, hippo: { x: 200, y: 611 }, blocks: [FULL, b(105, 430, 120, 22), b(295, 430, 120, 22)], nests: [n('red', 200, 145, 9)] },
   { name: '옆으로 흐르는 물', tip: '물살이 하마와 선을 밀어요', time: 9, hippo: { x: 110, y: 611 }, blocks: [FULL, b(180, 420, 130, 22)], currents: [{ x: 200, y: 585, w: 400, h: 110, ax: 330, ay: 0 }], hazards: [{ kind: 'urchin', x: 372, y: 618, r: 22 }], nests: [n('red', 90, 150, 9)] },
   { name: '통통 스펀지', hippo: { x: 200, y: 360 }, time: 9, blocks: [b(200, 600, 140, 50, { kind: 'sponge' }), fl(-10, 74, 600), fl(326, 410, 600)], nests: [n('red', 200, 135, 8)] },
-  { name: '솟는 거품', tip: '꼬마는 작은 틈으로도 들어와요', hippo: { x: 200, y: 611 }, time: 10, blocks: [FULL, b(80, 520, 90, 22), b(320, 520, 90, 22)], currents: [{ x: 200, y: 520, w: 130, h: 260, ax: 0, ay: -760 }], nests: [n('red', 90, 150, 6), n('mini', 310, 150, 7)] },
+  { name: '솟는 거품', calm: 1, tip: '꼬마는 작은 틈으로도 들어와요', hippo: { x: 200, y: 611 }, time: 10, blocks: [FULL, b(80, 520, 90, 22), b(320, 520, 90, 22)], currents: [{ x: 200, y: 520, w: 130, h: 260, ax: 0, ay: -480 }], nests: [n('red', 90, 150, 6), n('mini', 310, 150, 7)] },
   { name: '성게 골짜기', tip: '성게에 닿아도 안 돼요', hippo: { x: 200, y: 521 }, time: 10, blocks: [FULL, b(200, 595, 84, 90)], hazards: [{ kind: 'urchin', x: 112, y: 616, r: 24 }, { kind: 'urchin', x: 288, y: 616, r: 24 }], nests: [n('red', 200, 140, 10)] },
   { name: '스펀지 우물', hippo: { x: 200, y: 521 }, time: 10, blocks: [FULL, b(200, 597, 74, 94), b(70, 560, 34, 160, { kind: 'sponge' }), b(330, 560, 34, 160, { kind: 'sponge' })], nests: [n('red', 80, 150, 7), n('mini', 320, 150, 8)] },
   { name: '낭떠러지 물살', hippo: { x: 300, y: 511 }, time: 10, blocks: [b(290, 560, 240, 40), fl(-10, 110)], currents: [{ x: 230, y: 480, w: 340, h: 110, ax: -70, ay: 0 }], nests: [n('mini', 90, 160, 8), n('red', 310, 140, 4, { at: 1 })] },
@@ -51,7 +53,7 @@ export const LAYOUTS: Layout[] = [
   { name: '빙글 기둥', hippo: { x: 200, y: 611 }, time: 11, blocks: [FULL, b(200, 440, 230, 18, { spin: 70 })], nests: [n('red', 70, 150, 8), n('dash', 330, 150, 3, { at: 1.5, gap: 0.5 })] },
   { name: '무너지는 다리', tip: '금 간 바닥은 곧 무너져요', hippo: { x: 200, y: 531 }, time: 10, blocks: [fl(-10, 110, 560), fl(290, 410, 560), b(200, 571, 180, 22, { kind: 'crumble' })], nests: [n('red', 200, 140, 9)] },
   { name: '통나무 시소', tip: '하마가 선 통나무가 기우뚱해요', hippo: { x: 200, y: 512 }, time: 11, blocks: [FULL, b(200, 605, 64, 90)], logs: [{ x: 200, y: 551, len: 150 }], nests: [n('dash', 200, 145, 3, { gap: 0.4 }), n('mini', 330, 170, 7, { at: 1 })] },
-  { name: '비탈과 낙석', hippo: { x: 312, y: 403 }, time: 11, blocks: [b(250, 474, 300, 22, { a: -16 }), fl(220, 410), fl(-10, 60)], rocks: [{ x: 320, r: 14, at: 2 }, { x: 250, r: 16, at: 4 }, { x: 190, r: 14, at: 6 }, { x: 290, r: 16, at: 8 }], nests: [n('red', 80, 160, 10)] },
+  { name: '비탈과 낙석', calm: 1, hippo: { x: 312, y: 403 }, time: 11, blocks: [b(250, 474, 300, 22, { a: -11 }), fl(220, 410), fl(-10, 60)], rocks: [{ x: 320, r: 14, at: 2 }, { x: 250, r: 16, at: 4 }, { x: 190, r: 14, at: 6 }], nests: [n('red', 80, 160, 10)] },
   { name: '돌진 협곡', hippo: { x: 200, y: 431 }, time: 11, blocks: [b(200, 471, 96, 22), b(56, 480, 60, 260), b(344, 480, 60, 260), fl(-10, 90), fl(310, 410)], nests: [n('dash', 200, 140, 5, { gap: 0.35 }), n('red', 200, 140, 6, { at: 2 })] },
   { name: '유적의 대왕', hippo: { x: 200, y: 551 }, time: 12, blocks: [FULL, b(200, 610, 150, 60), b(90, 400, 120, 16, { spin: 80 }), b(310, 400, 120, 16, { spin: -80 })], nests: [n('big', 200, 145, 1, { at: 0.4 }), n('dash', 70, 150, 3, { at: 1.5, gap: 0.6 }), n('red', 330, 150, 5, { at: 1 })] },
 
@@ -59,7 +61,7 @@ export const LAYOUTS: Layout[] = [
   { name: '영리한 녀석들', tip: '보라색은 선의 빈틈을 찾아 돌아와요', dark: true, hippo: { x: 200, y: 471 }, time: 10, blocks: [FULL, b(200, 512, 124, 24)], nests: [n('smart', 200, 145, 8)] },
   { name: '해파리 산책로', tip: '해파리는 선을 밀고 지나가요', dark: true, hippo: { x: 200, y: 551 }, time: 11, blocks: [FULL, b(200, 612, 110, 64)], hazards: [{ kind: 'jelly', x: 240, y: 430, r: 20, move: { dx: 110, dy: 0, period: 6 } }], nests: [n('red', 90, 150, 7), n('smart', 310, 150, 4)] },
   { name: '복어 풍선', tip: '복어는 부풀면서 선을 밀어내요', dark: true, hippo: { x: 200, y: 611 }, time: 11, blocks: [FULL, b(80, 470, 100, 24), b(320, 470, 100, 24)], nests: [n('puff', 200, 145, 4, { gap: 0.5 }), n('mini', 200, 145, 6, { at: 2 })] },
-  { name: '미끌 이끼', dark: true, hippo: { x: 110, y: 404 }, time: 11, blocks: [b(170, 450, 300, 22, { a: 6, kind: 'slime' }), b(345, 575, 110, 24), fl(-10, 150)], nests: [n('red', 330, 150, 6), n('smart', 80, 160, 4, { at: 1 })] },
+  { name: '미끌 이끼', calm: 1, dark: true, hippo: { x: 110, y: 404 }, time: 11, blocks: [b(170, 450, 300, 22, { a: 3, kind: 'slime' }), b(345, 575, 110, 24), fl(-10, 150)], nests: [n('red', 330, 150, 6), n('smart', 80, 160, 4, { at: 1 })] },
   { name: '깜깜한 굴', dark: true, hippo: { x: 95, y: 499 }, time: 11, blocks: [FULL, b(90, 300, 180, 24), b(310, 420, 180, 24), b(95, 540, 110, 24)], nests: [n('smart', 80, 160, 7), n('dash', 320, 160, 3, { at: 1.5, gap: 0.5 })] },
   { name: '해파리와 승강기', dark: true, hippo: { x: 200, y: 451 }, time: 11, blocks: [b(200, 492, 120, 24, { move: { dx: 0, dy: 70, period: 7 } }), fl(-10, 90), fl(310, 410)], hazards: [{ kind: 'jelly', x: 60, y: 440, r: 20, move: { dx: 0, dy: 110, period: 5 } }, { kind: 'jelly', x: 340, y: 440, r: 20, move: { dx: 0, dy: 110, period: 5, phase: 0.5 } }], nests: [n('red', 200, 140, 10)] },
   { name: '복어와 낙석', dark: true, hippo: { x: 120, y: 541 }, time: 12, blocks: [FULL, b(120, 608, 100, 74), b(290, 580, 60, 120), b(300, 380, 120, 24)], rocks: [{ x: 120, r: 16, at: 2.2 }, { x: 80, r: 14, at: 4.5 }, { x: 160, r: 16, at: 7 }, { x: 120, r: 18, at: 9 }], nests: [n('puff', 90, 150, 3, { gap: 0.6 }), n('red', 320, 170, 6, { at: 1 })] },
@@ -90,8 +92,19 @@ function crewOf(l: Layout, no: number) {
   return { size: Math.round(4 + 3 * k), every: +(5 - 2.4 * k).toFixed(2), power: +(0.5 + 0.35 * Math.min(1, k * 1.6)).toFixed(2) };
 }
 
-export function makeStage(i: number, t: Partial<Tuned> = {}): Stage {
-  const l = LAYOUTS[i], s = (tuned as Record<string, Partial<Tuned>>)[String(i + 1)] || {};
-  return { ...PLAIN, ...s, ...t, ...l, no: i + 1, chapter: Math.floor(i / 10), time: l.time ?? 10, yawn: i >= 2, crew: crewOf(l, i + 1) };
+// ───── 난이도: 물고기 떼의 크기보다 "얼마나 자유롭게 움직이나"가 다르다
+export const LEVELS: Record<Level, { name: string; note: string; /** 틈새꾼 수: [이 단계부터, 몇 마리] */ scouts: [number, number][] } & Omit<Free, 'scouts'>> = {
+  easy: { name: '쉬움', note: '피라니아가 거의 곧장 와요', scouts: [[11, 1]], roam: 0.3, stare: 0.75, dive: 1.35, rest: 1.5 },
+  normal: { name: '보통', note: '피라니아 한두 마리가 돌아 들어와요', scouts: [[4, 1], [11, 2]], roam: 0.65, stare: 0.55, dive: 1.6, rest: 0.9 },
+  hard: { name: '어려움', note: '피라니아 여럿이 빈틈을 노려요', scouts: [[1, 1], [4, 2], [11, 3], [31, 4]], roam: 1, stare: 0.4, dive: 1.85, rest: 0.45 },
+};
+const TABLE: Record<Level, Record<string, Partial<Tuned>>> = { easy, normal, hard } as any;
+const SCOUT_TIP = '가면 쓴 녀석은 돌아와서 빈틈을 노려요';
+/** 그 난이도에서 틈새꾼을 처음 만나는, 다른 안내가 없는 단계 */
+const tipAt = (v: Level) => LAYOUTS.findIndex((l, i) => i + 1 >= Math.max(2, LEVELS[v].scouts[0][0]) && !l.tip);
+
+export function makeStage(i: number, t: Partial<Tuned> = {}, level: Level = 'normal'): Stage {
+  const l = LAYOUTS[i], s = TABLE[level][String(i + 1)] || {}, { roam, stare, dive, rest, scouts } = LEVELS[level];
+  return { ...PLAIN, ...s, ...t, ...l, tip: l.tip || (i === tipAt(level) ? SCOUT_TIP : undefined), level, roam, stare, dive, rest, scouts: Math.max(0, scouts.reduce((a, [no, n]) => (i + 1 >= no ? n : a), 0) - (l.calm || 0)), no: i + 1, chapter: Math.floor(i / 10), time: l.time ?? 10, yawn: i >= 2, crew: crewOf(l, i + 1) };
 }
 export const STAGE_COUNT = LAYOUTS.length;

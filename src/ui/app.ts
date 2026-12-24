@@ -1,13 +1,13 @@
 // 화면 흐름(첫 화면, 단계 고르기, 놀이)과 손가락 입력. DOM을 직접 만지지 않아 도구에서도 돌려 볼 수 있다.
-import { CHAPTERS, makeStage, STAGE_COUNT } from '../game/stages.ts';
+import { CHAPTERS, LEVELS, makeStage, STAGE_COUNT } from '../game/stages.ts';
 import { DT, Sim, YAWN } from '../game/sim.ts';
 import type { Fish } from '../game/sim.ts';
 import { blockedAt, extend, length, MIN_LEN, smooth } from '../game/stroke.ts';
-import type { FishKind, Pt, Stage } from '../game/types.ts';
+import type { FishKind, Level, Pt, Stage } from '../game/types.ts';
 import { circle, drawFish, drawHippo, FONT, INK, rr, star, txt } from '../render/art.ts';
 import type { Ctx, Images } from '../render/art.ts';
 import { Scene } from '../render/scene.ts';
-import { count, store } from '../save.ts';
+import { best, count, starsOf, store } from '../save.ts';
 import type { Save } from '../save.ts';
 import { CALM } from '../audio.ts';
 import type { Mood, Sound } from '../audio.ts';
@@ -27,6 +27,8 @@ const WHY = {
   fish: ['앗, 물렸어요!', '빈틈으로 피라니아가 들어왔어요'], fall: ['풍덩!', '하마가 아래로 떨어졌어요'], urchin: ['따끔!', '하마가 성게에 닿았어요'],
   jelly: ['찌릿!', '하마가 해파리에 닿았어요'], rock: ['쿵!', '떨어지는 돌에 맞았어요'],
 };
+
+const LEVEL_COLOR: Record<Level, string> = { easy: '#4bb54a', normal: '#ff9d2b', hard: '#e0453a' };
 
 export class App {
   c: Ctx; host: Host; save: Save; scene: Scene; img: Images;
@@ -50,6 +52,7 @@ export class App {
   private bits = 0; private wasFull = false; private deny = 0; private lastTick = 0; private starSnd = 0;
   /** 숨은 방 */ bonus: BonusView | null = null;
   /** 소리 들어 보기(시험판에만) */ listen: ListenView | null = null;
+  /** 틈새꾼 안내를 띄운 횟수와 때 */ private told = 0; private warn = 0;
   private fear = 0; private scared = false; private snoreAt = 0;
   /** 잠긴 조개나 별을 눌렀을 때 잠깐 뜨는 말 */ private toast: { s: string; x: number; y: number; at: number } | null = null;
   private swim: { f: Fish; y: number; v: number }[] = [];
@@ -71,22 +74,25 @@ export class App {
     this.oy = (this.vh - 700) * 0.6; // 남는 높이는 위에 조금 더 준다
   }
 
-  get unlocked() { if (this.save.open) return STAGE_COUNT; let m = 0; for (const k in this.save.stars) if (this.save.stars[k] & 1) m = Math.max(m, +k); return Math.min(STAGE_COUNT, m + 1); }
-  get total() { let n = 0; for (const k in this.save.stars) n += count(this.save.stars[k]); return n; }
+  get unlocked() { if (this.save.open) return STAGE_COUNT; let m = 0; const b = best(this.save); for (const k in b) if (b[k] & 1) m = Math.max(m, +k); return Math.min(STAGE_COUNT, m + 1); }
+  get total() { let n = 0; const s = this.stars; for (const k in s) n += count(s[k]); return n; }
+  /** 지금 난이도의 별 */
+  get stars() { return starsOf(this.save); }
+  setLevel(v: Level) { if (v === this.save.level) return; this.save.level = v; this.fails = {}; store(this.save); }
 
   private load(no: number) {
-    this.no = no; this.st = makeStage(no - 1); this.sim = new Sim(this.st); this.scene.reset(); this.scene.remember(this.sim);
+    this.no = no; this.st = makeStage(no - 1, {}, this.save.level); this.sim = new Sim(this.st); this.scene.reset(); this.scene.remember(this.sim);
     this.raw = []; this.line = []; this.lineLen = 0; this.bad = false; this.acc = 0; this.pearl = 0; this.gotPearl = false;
     this.fear = 0; this.scared = false; this.snoreAt = 1.2; this.winT = this.loseT = 0; this.hint = false; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
   }
-  play(no: number) { this.load(no); this.intro = 0; this.screen = 'play'; this.hint = no === 1 && !this.save.stars[1]; /* 처음이면 따라 긋게 */ this.save.last = no; store(this.save); }
+  play(no: number) { this.load(no); this.intro = 0; this.screen = 'play'; this.hint = no === 1 && !best(this.save)[1]; /* 처음이면 따라 긋게 */ this.save.last = no; store(this.save); }
   // ───── 숨은 방: 조건을 채우면 다음 단계로 가는 길에 한 번 저절로 열리고, 그 뒤로는 3장의 조개와 첫 화면의 별로 들어간다
-  isOpen(id: RoomId) { return roomOpen(id, this.save.stars) || this.save.rooms[id] !== undefined; }
+  isOpen(id: RoomId) { return roomOpen(id, best(this.save)) || this.save.rooms[id] !== undefined; }
   enter(id: RoomId, after: () => void) { this.bonus = new BonusView(this, id, after); this.screen = 'bonus'; this.down = null; }
   private visit(id: RoomId, after: () => void) { this.save.seen['room' + id] = 1; store(this.save); this.enter(id, after); }
   /** 새로 열린 방이 있으면 들렀다 간다 */
   private detour(go: () => void) {
-    const id = ([1, 2] as RoomId[]).find((i) => roomOpen(i, this.save.stars) && !this.save.seen['room' + i]);
+    const id = ([1, 2] as RoomId[]).find((i) => roomOpen(i, best(this.save)) && !this.save.seen['room' + i]);
     if (id) this.visit(id, go); else go();
   }
   /** 받은 장식을 입힌다 */
@@ -223,7 +229,7 @@ export class App {
   }
   private finish() {
     this.bits = 1 | (this.sim.used <= this.st.par + 0.5 ? 2 : 0) | (this.gotPearl ? 4 : 0);
-    const k = String(this.no); this.save.stars[k] = (this.save.stars[k] || 0) | this.bits;
+    const k = String(this.no); this.stars[k] = (this.stars[k] || 0) | this.bits;
     this.save.last = Math.min(STAGE_COUNT, this.no + 1); this.fails[this.no] = 0; store(this.save);
   }
 
@@ -270,9 +276,11 @@ export class App {
     const c = this.c, h = this.vh, t = this.t, top = h * 0.13;
     for (const q of this.swim) { const X = ((q.f.b.x + q.v * t) % 480 + 480) % 480 - 40; q.f.b.vx = q.v; drawFish(c, q.f, X, h * (0.1 + q.y * 0.8), { red: 15, mini: 10, dash: 16, smart: 15, puff: 15, big: 30 }[q.f.kind], t, { x: X + q.v, y: 0 }); }
     txt(c, '아기 하마', 200, top, 58, '#fff', { stroke: INK, sw: 13 }); txt(c, '구하기', 200, top + 62, 58, '#ffd84a', { stroke: INK, sw: 13 });
-    drawHippo(c, this.img.hippo, 200, h * 0.46 + Math.sin(t * 1.6) * 8, 96, t, { tilt: Math.sin(t * 1.1) * 0.06, yawn: t % 7 > 5.9 ? 0.9 - (t % 7 - 5.95) : 0, wear: this.scene.wear });
-    if (Object.keys(this.save.rooms).length) this.btns.push({ id: 'dress', x: 124, y: h * 0.46 - 80, w: 152, h: 160, fn: () => { this.save.wear = !this.save.wear; store(this.save); this.dress(); } }); // 하마를 누르면 장식을 벗고 쓴다
-    const y = h * 0.7, n = this.save.last, fresh = !Object.keys(this.save.stars).length;
+    const R = Math.min(96, h * 0.122), hy = h * 0.445;
+    drawHippo(c, this.img.hippo, 200, hy + Math.sin(t * 1.6) * 6, R, t, { tilt: Math.sin(t * 1.1) * 0.06, yawn: t % 7 > 5.9 ? 0.9 - (t % 7 - 5.95) : 0, wear: this.scene.wear });
+    if (Object.keys(this.save.rooms).length) this.btns.push({ id: 'dress', x: 124, y: hy - R + 10, w: 152, h: R * 2 - 24, fn: () => { this.save.wear = !this.save.wear; store(this.save); this.dress(); } }); // 하마를 누르면 장식을 벗고 쓴다
+    const y = h * 0.7, n = this.save.last, fresh = !Object.keys(best(this.save)).length;
+    this.levels(70, y - 68, 260); txt(c, LEVELS[this.save.level].note, 200, y - 18, 16, '#fff', { stroke: INK, sw: 5 });
     this.button('go', 70, y, 260, 60, fresh ? '시작하기' : `${n}단계 이어하기`, ['#ff6f8f', '#b3294f'], () => this.detour(() => this.play(n)), 27);
     this.button('map', 70, y + 78, 260, 50, '단계 고르기', ['#2fb5d8', '#12708f'], () => { this.screen = 'map'; }, 22);
     this.gateStar(152, y + 160, 12); txt(c, `${this.total} / ${STAGE_COUNT * 3}`, 176, y + 161, 20, '#fff', { align: 'left', stroke: INK, sw: 5 });
@@ -281,6 +289,11 @@ export class App {
     this.soundIcons(372, 30);
   }
 
+  /** 난이도 고르기: 세 칸 단추 */
+  levels(x: number, y: number, w: number) {
+    const c = this.c, ks = Object.keys(LEVELS) as Level[], u = w / 3; rr(c, x, y, w, 36, 18); c.fillStyle = 'rgba(18,48,60,.82)'; c.fill(); c.lineWidth = 2.4; c.strokeStyle = INK; c.stroke();
+    ks.forEach((k, i) => { const on = k === this.save.level; if (on) { rr(c, x + u * i + 3, y + 3, u - 6, 30, 15); c.fillStyle = LEVEL_COLOR[k]; c.fill(); } txt(c, LEVELS[k].name, x + u * (i + 0.5), y + 19, 18, on ? '#fff' : 'rgba(255,255,255,.75)', on ? { stroke: INK, sw: 4 } : {}); this.addBtn('lv' + k, x + u * i, y - 4, u, 44, () => this.setLevel(k)); });
+  }
   /** 별 개수 옆의 별: 별 셋을 충분히 모으면 깨어나 숨은 방으로 데려간다 */
   private gateStar(x: number, y: number, r: number) {
     const c = this.c, t = this.t, awake = this.isOpen(2), nod = this.toast && this.toast.y > y - 60 && this.toast.y < y ? Math.sin(t * 30) * 0.2 : 0;
@@ -303,12 +316,13 @@ export class App {
     this.icon('back', 28, 32, 'back', () => { this.screen = 'title'; });
     this.gateStar(304, 32, 10); txt(c, `${this.total}/${STAGE_COUNT * 3}`, 324, 33, 18, '#fff', { align: 'left', stroke: INK, sw: 5 });
     txt(c, `${ch + 1}장`, 200, 58, 20, '#ffd84a', { stroke: INK, sw: 6 }); txt(c, CHAPTERS[ch].name, 200, 88, 32, '#fff', { stroke: INK, sw: 8, max: 250 });
+    { const k = this.save.level, ks = Object.keys(LEVELS) as Level[]; this.pill(54, 15, 92, 34, LEVEL_COLOR[k], 17); c.lineWidth = 2.4; c.strokeStyle = INK; c.stroke(); txt(c, LEVELS[k].name, 90, 33, 18, '#fff', { stroke: INK, sw: 4 }); c.beginPath(); c.moveTo(125, 29); c.lineTo(130, 35); c.lineTo(135, 29); c.lineWidth = 3; c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = '#fff'; c.stroke(); this.addBtn('level', 52, 10, 98, 44, () => { this.setLevel(ks[(ks.indexOf(k) + 1) % 3]); this.toast = { s: LEVELS[this.save.level].note, x: 200, y: 122, at: this.t }; }); }
     if (ch > 0) this.icon('pv', 36, 88, 'back', () => this.page(-1)); if (ch < 4) this.icon('nx', 364, 88, 'next', () => this.page(1));
     const y0 = 150, gap = (h - y0 - 84) / 9, pos = (i: number) => ({ x: 200 + Math.sin(i * 1.05 + 0.5) * 118, y: y0 + (9 - i) * gap });
     c.save(); c.lineCap = 'round'; c.lineJoin = 'round'; for (const [w, col] of [[15, 'rgba(18,48,60,.5)'], [8, 'rgba(255,255,255,.75)']] as [number, string][]) { c.lineWidth = w; c.strokeStyle = col; if (w === 8) c.setLineDash([1, 15]); c.beginPath(); for (let i = 0; i <= 36; i++) { const p = pos(i / 4); c.lineTo(p.x, p.y); } c.stroke(); } c.restore();
     if (ch === 2) this.clam(350, y0 + gap * 0.25);
     for (let i = 0; i < 10; i++) {
-      const no = ch * 10 + i + 1, p = pos(i), open = no <= un, bits = this.save.stars[no] || 0, boss = i === 9, r = boss ? 27 : 23, now = no === Math.min(un, this.save.last);
+      const no = ch * 10 + i + 1, p = pos(i), open = no <= un, bits = this.stars[no] || 0, boss = i === 9, r = boss ? 27 : 23, now = no === Math.min(un, this.save.last);
       if (now) { circle(c, p.x, p.y, r + 6 + Math.sin(this.t * 4) * 2); c.fillStyle = 'rgba(255,255,255,.55)'; c.fill(); }
       circle(c, p.x, p.y + 4, r); c.fillStyle = INK; c.fill(); circle(c, p.x, p.y, r); c.fillStyle = !open ? '#8197a3' : bits & 1 ? '#5cc04a' : boss ? '#e0453a' : '#ff9d2b'; c.fill(); c.lineWidth = 2.8; c.strokeStyle = INK; c.stroke();
       if (open) txt(c, String(no), p.x, p.y + 1, boss ? 25 : 22, '#fff', { stroke: INK, sw: 5 });
@@ -388,6 +402,10 @@ export class App {
       }
       if (ink >= 30 && !this.grafting) txt(c, '그어서 덧그리기', st.yawn ? 66 : 200, ty + 1, st.yawn ? 15 : 18, '#fff', { stroke: INK, sw: 5, max: 118 });
     }
+    if (sim.phase === 'run' && !sim.squad && !this.grafting && this.told < 3) { // 틈새꾼을 처음 만나는 동안만 알려 준다
+      const f = sim.fish.find((q) => q.scout && q.scout.step === 1 && q.sleep <= 0); if (f && !this.warn) { this.warn = this.t; this.told++; } if (!f && this.t - this.warn > 1.6) this.warn = 0;
+      if (this.warn) { rr(c, 28, 72, 344, 28, 14); c.fillStyle = 'rgba(74,44,150,.92)'; c.fill(); txt(c, '가면 쓴 녀석이 노려봐요! 그쪽 빈틈을 막아요', 200, 87, 16.5, '#fff', { max: 326 }); }
+    }
     if (sim.phase === 'run' && sim.squad && this.no <= 20 && !this.grafting) { // 처음 만나는 동안만 알려 준다
       const m = sim.gauge >= 1 ? '모여서 들어올리려 해요! 지금 톡, 하품!' : '모여서 들어올리려 해요! 그 위로 덧그어요';
       rr(c, 28, 72, 344, 28, 14); c.fillStyle = 'rgba(200,80,20,.92)'; c.fill(); txt(c, m, 200, 87, 16.5, '#fff', { max: 326 });
@@ -396,7 +414,7 @@ export class App {
     if (this.intro < 1.9 && sim.phase === 'ready' && !this.raw.length) {
       const a = Math.min(1, this.intro * 5, (1.9 - this.intro) * 3), z = 1 + Math.max(0, 0.25 - this.intro) * 1.6, Y = this.oy + 300;
       c.save(); c.globalAlpha = Math.max(0, a); c.translate(200, Y); c.scale(z, z); c.fillStyle = 'rgba(18,48,60,.62)'; c.fillRect(-200 - this.ox, -58, 400 + this.ox * 2, 116);
-      txt(c, `${st.chapter + 1}장 ${CHAPTERS[st.chapter].name}`, 0, -38, 16, '#bdeefb'); txt(c, `${this.no}단계`, 0, -6, 44, '#ffd84a', { stroke: INK, sw: 9 }); txt(c, st.name, 0, 36, 25, '#fff', { stroke: INK, sw: 6 }); c.restore();
+      txt(c, `${st.chapter + 1}장 ${CHAPTERS[st.chapter].name} · ${LEVELS[st.level].name}`, 0, -38, 16, '#bdeefb'); txt(c, `${this.no}단계`, 0, -6, 44, '#ffd84a', { stroke: INK, sw: 9 }); txt(c, st.name, 0, 36, 25, '#fff', { stroke: INK, sw: 6 }); c.restore();
     }
   }
 

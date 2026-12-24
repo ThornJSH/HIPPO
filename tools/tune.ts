@@ -6,21 +6,24 @@ import { fork } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { Pt, Stage, Tuned } from '../src/game/types.ts';
-import { makeStage, STAGE_COUNT } from '../src/game/stages.ts';
+import type { Level, Pt, Stage, Tuned } from '../src/game/types.ts';
+import { makeStage as make, STAGE_COUNT } from '../src/game/stages.ts';
 import { Sim, rng } from '../src/game/sim.ts';
 import { length } from '../src/game/stroke.ts';
 import { draw, mutate, play, randomShape, steady, trace } from './strokes.ts';
 import type { Rnd, Shape, Skill } from './strokes.ts';
 
-const OUT = fileURLToPath(new URL('../src/game/tuned.json', import.meta.url));
-const CAP = 40;
+/** 난이도: LEVEL=easy|normal|hard node tools/tune.ts. 보통을 먼저 맞추고, 쉬움과 어려움은 그 둘레에서 찾는다 */
+const LV = (process.env.LEVEL || 'normal') as Level, HOW = { easy: 0.62, normal: 1, hard: 1.5 }[LV];
+const file = (v: Level) => fileURLToPath(new URL(`../src/game/tuned${v === 'normal' ? '' : '-' + v}.json`, import.meta.url)), OUT = file(LV);
+const makeStage = (i: number, t: Partial<Tuned> = {}) => make(i, t, LV);
+const CAP = 40, SALT = +(process.env.SALT || 0); // 힌트가 마음에 안 들면 SALT=1처럼 바꿔 다른 선을 찾는다
 
 /** 목표: 평균 몇 번 만에 깨는가. 장이 바뀌면 숨을 돌리고, 대왕 단계는 솟는다. */
 export function target(no: number): number {
   const i = no - 1, k = i % 10;
   const base = 1.3 * Math.exp(Math.log(9) * i / 49);
-  return Math.max(1.1, base * (k === 0 ? 0.6 : k === 1 ? 0.75 : k === 9 ? 1.35 : 0.85 + k * 0.035));
+  return Math.max(LV === 'hard' ? 1.3 : 1.1, HOW * base * (k === 0 ? 0.6 : k === 1 ? 0.75 : k === 9 ? 1.35 : 0.85 + k * 0.035));
 }
 
 /** 앞서 가장 오래 버틴 선을 조금씩 고쳐 가며 다시 해 보는 플레이어 */
@@ -48,27 +51,30 @@ function tuneOne(no: number): Tuned & { got: number; want: number; d: number } {
   // 협동 들어올리기가 나오는 단계는 하품으로 받아치는 플레이어로 잰다. 힌트는 되도록 손을 안 써도 버티는 선으로 고른다.
   const i = no - 1, want = target(no), skill: Skill = makeStage(i).crew ? { yawn: true } : {};
   let use: Skill = {};
-  const top = Math.min(1, makeStage(no - 1).crew ? 0.5 + 0.025 * no : 0.3 + 0.022 * no); // 앞 단계는 정신없지 않게
+  const cap = Math.min(1, makeStage(i).crew ? 0.5 + 0.025 * no : 0.3 + 0.022 * no); // 앞 단계는 정신없지 않게
   // 세기가 0보다 작으면 물고기는 더 적고 느리고 잉크는 더 넉넉하다(지형이 어려운 단계용)
-  let lo = skill.yawn ? -0.45 : 0, hi = top, d = (lo + top) / 2, best = { d: top / 2, got: 0, e: 9 };
-  for (let it = 0; it < 7; it++) {
-    const got = attempts(makeStage(i, params(d)), 20, no * 10 + it, skill), e = Math.abs(Math.log(got / want));
+  let bot = -0.45, top = cap;
+  if (LV !== 'normal') { const mid = (make(i).speed - 0.72) / 0.8; [bot, top] = LV === 'easy' ? [mid - 0.3, mid + 0.05] : [mid - 0.1, Math.min(1.05, mid + 0.3)]; bot = Math.max(-0.45, bot); }
+  let lo = bot, hi = top, d = (lo + top) / 2, best = { d, got: 0, e: 9 };
+  for (let it = 0; it < 6; it++) {
+    const got = attempts(makeStage(i, params(d)), 18, no * 10 + it, skill), e = Math.abs(Math.log(got / want));
     if (e < best.e) best = { d, got, e };
+    if (e < (LV === 'normal' ? 0.08 : 0.12)) break;
     if (got < want) lo = d; else hi = d;
     d = (lo + hi) / 2;
   }
   // 세기와 시도 수가 나란하지 않은 단계는 고르게 짚어 보고 가장 가까운 곳을 쓴다
-  if (best.e > 0.35) for (let k = 0; k < 6; k++) { const v = (skill.yawn ? -0.45 : 0) + (k + 0.5) / 6 * (top + (skill.yawn ? 0.45 : 0)), got = attempts(makeStage(i, params(v)), 20, no * 10 + 50 + k, skill), e = Math.abs(Math.log(got / want)); if (e < best.e) best = { d: v, got, e }; }
+  if (best.e > 0.35) for (let k = 0; k < 6; k++) { const v = bot + (k + 0.5) / 6 * (top - bot), got = attempts(makeStage(i, params(v)), 18, no * 10 + 50 + k, skill), e = Math.abs(Math.log(got / want)); if (e < best.e) best = { d: v, got, e }; }
   const P = params(best.d);
   let st = makeStage(i, { ...P, pearl: { x: -99, y: -99 } });
-  const solids = new Sim(st).w.solids, r = rng(no * 31);
+  const solids = new Sim(st).w.solids, r = rng(no * 31 + SALT * 7001);
   // 게임에 적히는 성긴 점으로 다시 그어도 이기는 선만 힌트로 쓴다
   const thin = (l: Pt[]) => { const o: Pt[] = []; for (let k = 0; k < l.length; k += 3) o.push({ x: Math.round(l[k].x), y: Math.round(l[k].y) }); if ((l.length - 1) % 3) { const e = l[l.length - 1]; o.push({ x: Math.round(e.x), y: Math.round(e.y) }); } return o; };
   // 이기는 선을 모아 손떨림에도 잘 버티는 순서로 세운다
   type Win = { s: Shape; l: Pt[]; len: number; rb: number };
   const search = (use: Skill): { wins: Win[]; h?: Win & { thin: Pt[] } } => {
     const wins: Win[] = [], add = (s: Shape, l: Pt[]) => { wins.push({ s, l, len: length(l), rb: 0 }); };
-    for (let k = 0; k < (skill.yawn ? 14 : 40) && wins.length < 10; k++) learner(st, rng(no * 1000 + k), CAP, add, use);
+    for (let k = 0; k < (skill.yawn ? 14 : 40) && wins.length < 10; k++) learner(st, rng(no * 1000 + k + SALT * 50021), CAP, add, use);
     for (let k = 0; k < 110 && wins.length && wins.length < 50; k++) {
       const s = mutate(r, wins[Math.floor(r() * wins.length)].s, 0.8), l = draw(trace(s), st, solids);
       if (l && play(st, l, use).win) add(s, l);

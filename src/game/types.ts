@@ -34,6 +34,7 @@ export interface Layout {
   dark?: boolean;
   /** 협동 들어올리기를 끄려면 false(11단계부터 저절로 켜진다) */
   lift?: false;
+  /** 지형만으로도 어려운 단계는 틈새꾼을 이만큼 뺀다 */ calm?: number;
 }
 
 /** 도구(tools/tune.ts)가 모의 플레이로 정한 값 */
@@ -49,4 +50,13 @@ export interface Tuned {
   /** 힌트 선만으로는 못 버텨 하품까지 써야 하면 1 */ help?: 1;
 }
 
-export type Stage = Layout & Tuned & { no: number; chapter: number; time: number; yawn: boolean; crew: Crew | null };
+/** 난이도: 쉬움, 보통, 어려움 */
+export type Level = 'easy' | 'normal' | 'hard';
+/** 난이도마다 다른 것: 피라니아가 얼마나 자유롭게 움직이나 */
+export interface Free {
+  /** 옆으로 휘어 들어오는 정도(0이면 곧장) */ roam: number;
+  /** 틈새꾼 수 */ scouts: number;
+  /** 틈새꾼이 노려보는 시간, 달려드는 빠르기 배율, 다시 도는 사이 쉬는 시간 */ stare: number; dive: number; rest: number;
+}
+
+export type Stage = Layout & Tuned & Free & { level: Level; no: number; chapter: number; time: number; yawn: boolean; crew: Crew | null };

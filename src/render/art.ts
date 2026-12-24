@@ -47,7 +47,8 @@ export const fishColor = (k: FishKind) => COL[k][0];
 export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: number, look: { x: number; y: number }) {
   const [body, belly, fin] = COL[f.kind], asleep = f.sleep > 0, b = f.b, stir = asleep && f.sleep < YAWN.stir, perk = f.perk || 0;
   const sp = Math.hypot(b.vx, b.vy);
-  let ang = f.crew || f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
+  const sc = f.scout, stare = !asleep && sc?.step === 1, dive = !asleep && sc?.step === 2;
+  let ang = stare || f.crew || f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
   let flip = Math.cos(ang) < 0 ? -1 : 1;
   if (asleep) { flip = f.face; ang = flip < 0 ? Math.PI - 0.15 : 0.15; } else f.face = flip;
   c.save(); c.translate(x, y);
@@ -56,7 +57,8 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   if (perk > 0) c.translate(Math.sin(t * 55) * perk * 2, 0); // 버티거나 막 깨어남: 도리도리
   c.scale(flip, 1); c.rotate(flip < 0 ? Math.PI - ang : ang);
   const s = r * 1.18; c.scale(s, s);
-  if (f.mode === 2 && f.kind !== 'puff') c.scale(1.18, 0.86);
+  if ((f.mode === 2 && f.kind !== 'puff') || dive) c.scale(1.18, 0.86);
+  if (stare) c.scale(1 - 0.12 * Math.min(1, sc!.t * 4), 1.06); // 움츠렸다가
   c.lineJoin = 'round'; c.lineCap = 'round'; c.strokeStyle = INK; c.lineWidth = Math.max(0.13, 1.5 / s);
   const wag = asleep ? Math.sin(t * 2 + f.ph) * 0.1 : Math.sin(t * (12 + sp * 0.05) + f.ph) * 0.32;
   const big = f.kind === 'puff' && r > 16;
@@ -84,7 +86,14 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
     const w = perk > 0 ? 0.4 : 0.27; circle(c, ex, ey, w); c.fillStyle = '#fff'; c.fill(); c.stroke(); circle(c, ex + 0.08, ey + 0.03, perk > 0 ? 0.09 : 0.12); c.fillStyle = INK; c.fill();
     if (f.kind !== 'mini' && f.kind !== 'puff') { c.lineWidth *= 1.3; c.beginPath(); c.moveTo(ex - 0.26, ey - 0.36); c.lineTo(ex + 0.28, ey - 0.16); c.stroke(); c.lineWidth /= 1.3; }
   }
-  if (f.kind === 'smart') { c.strokeStyle = '#ffd84a'; c.lineWidth = 0.13; circle(c, ex, ey, 0.36); c.stroke(); c.beginPath(); c.moveTo(ex - 0.36, ey); c.lineTo(-0.5, ey - 0.12); c.stroke(); c.strokeStyle = INK; }
+  if (sc) { // 틈새꾼의 눈가면. 노려볼 때와 달려들 때는 눈이 번뜩인다
+    c.save(); c.lineWidth = Math.max(0.1, 1.2 / s); c.beginPath(); c.moveTo(0.02, -0.5); c.quadraticCurveTo(0.45, -0.72, 0.86, -0.38); c.quadraticCurveTo(0.9, -0.1, 0.72, 0.04); c.quadraticCurveTo(0.42, 0.1, 0.1, -0.02); c.closePath(); c.fillStyle = f.kind === 'smart' ? '#ff9d2b' : '#3a2470'; c.fill(); c.strokeStyle = INK; c.stroke();
+    c.beginPath(); c.moveTo(0.05, -0.3); c.lineTo(-0.62, -0.5 + wag * 0.5); c.lineTo(-0.5, -0.24); c.lineTo(-0.72, -0.04 + wag * 0.4); c.lineTo(0.06, -0.12); c.closePath(); c.fill(); c.stroke();
+    if (asleep) { c.strokeStyle = '#fff'; c.beginPath(); c.arc(ex, ey, 0.17, 0.15, Math.PI - 0.15); c.stroke(); }
+    else { const hot = stare || dive; c.beginPath(); c.moveTo(ex - 0.24, ey - 0.12); c.lineTo(ex + 0.26, ey + 0.02); c.quadraticCurveTo(ex + 0.08, ey + 0.24, ex - 0.18, ey + 0.12); c.closePath(); c.fillStyle = hot ? '#fff25a' : '#fff'; c.fill(); if (!hot) { circle(c, ex + 0.07, ey + 0.05, 0.075); c.fillStyle = INK; c.fill(); } }
+    c.restore();
+  }
+  if (f.kind === 'smart' && !sc) { c.strokeStyle = '#ffd84a'; c.lineWidth = 0.13; circle(c, ex, ey, 0.36); c.stroke(); c.beginPath(); c.moveTo(ex - 0.36, ey); c.lineTo(-0.5, ey - 0.12); c.stroke(); c.strokeStyle = INK; }
   if (f.kind === 'big') { c.fillStyle = '#ffc933'; c.lineWidth = 0.07; c.beginPath(); c.moveTo(-0.32, -0.86); c.lineTo(-0.44, -1.42); c.lineTo(-0.14, -1.14); c.lineTo(0.06, -1.5); c.lineTo(0.24, -1.14); c.lineTo(0.52, -1.34); c.lineTo(0.38, -0.8); c.closePath(); c.fill(); c.stroke(); }
   if (f.crew) { // 조원의 머리띠
     c.beginPath(); c.moveTo(-0.42, -0.78); c.quadraticCurveTo(0.2, -0.86, 0.76, -0.5); c.strokeStyle = INK; c.lineWidth = 0.46; c.stroke(); c.strokeStyle = '#fff'; c.lineWidth = 0.28; c.stroke();
@@ -93,6 +102,8 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   // 옆지느러미
   c.fillStyle = fin; c.beginPath(); c.ellipse(-0.2, 0.22 + wag * 0.1, 0.26, 0.14, 0.5 + wag, 0, TAU); c.fill();
   c.restore();
+  if (stare) { const k = Math.min(1, sc!.t * 5), X = x + flip * r * 0.55, Y = y - r * 0.3, R = r * (0.9 + 0.5 * Math.sin(t * 22)) * k; c.save(); c.fillStyle = '#fff25a'; c.beginPath(); for (let i = 0; i < 8; i++) { const a = i / 8 * TAU, q = i % 2 ? R * 0.2 : R; c.lineTo(X + Math.cos(a) * q, Y + Math.sin(a) * q); } c.closePath(); c.fill(); c.restore(); txt(c, '!', x, y - r - 13, 21 * k, '#fff25a', { stroke: '#3a2470', sw: 5 }); }
+  if (dive) { c.save(); c.lineCap = 'round'; c.strokeStyle = 'rgba(255,242,90,.75)'; c.lineWidth = 2; const l = Math.max(1, sp); c.beginPath(); for (const q of [-0.6, 0, 0.6]) { const X = x - b.vx / l * r * 1.7 - b.vy / l * r * q, Y = y - b.vy / l * r * 1.7 + b.vx / l * r * q; c.moveTo(X, Y); c.lineTo(X - b.vx / l * (10 - Math.abs(q) * 6), Y - b.vy / l * (10 - Math.abs(q) * 6)); } c.stroke(); c.restore(); }
   if (perk > 0 && !asleep) { c.save(); c.globalAlpha *= Math.min(1, perk * 3); c.lineCap = 'round'; for (const [w, col] of [[4.4, INK], [2.2, '#ffd84a']] as const) { c.lineWidth = w; c.strokeStyle = col; c.beginPath(); for (const a of [-2.2, -1.57, -0.94]) { c.moveTo(x + Math.cos(a) * r * 1.5, y + Math.sin(a) * r * 1.5); c.lineTo(x + Math.cos(a) * (r * 1.5 + 6), y + Math.sin(a) * (r * 1.5 + 6)); } c.stroke(); } c.restore(); } // 번쩍
   if (asleep && !stir) for (let i = 0; i < 2; i++) { const k = (t * 0.7 + f.ph + i * 0.5) % 1; txt(c, 'Z', x + r * 0.6 + k * 10, y - r - k * 20, 9 + k * 7, '#fff', { alpha: 1 - k, stroke: 'rgba(18,48,60,.6)', sw: 2.5 }); }
 }

@@ -1,37 +1,48 @@
 // 자동 점검: npm test
 //  - 50단계 모두 힌트 선(별 셋)으로 깨지는지, 승패가 뒤집히지 않는지, 덧그리기와 하품이 되는지, 뒤로 갈수록 어려운지
-import { makeStage, STAGE_COUNT } from '../src/game/stages.ts';
+import { LEVELS, makeStage, STAGE_COUNT } from '../src/game/stages.ts';
 import { DT, Sim } from '../src/game/sim.ts';
 import { length } from '../src/game/stroke.ts';
-import type { Pt } from '../src/game/types.ts';
+import type { Level, Pt } from '../src/game/types.ts';
 import { draw, LATES, play, steady } from './strokes.ts';
 import { GemRoom, progress, roomOpen, StarRoom, tidy, worth } from '../src/game/bonus.ts';
 
 import { App } from '../src/ui/app.ts';
-import { fresh } from '../src/save.ts';
+import { best, fresh } from '../src/save.ts';
 import type { Save } from '../src/save.ts';
 
 let bad = 0;
 const ok = (c: boolean, m: string) => { if (!c) { bad++; console.log('  ✗', m); } };
 const pts = (h: number[]) => { const p: Pt[] = []; for (let i = 0; i < h.length; i += 2) p.push({ x: h[i], y: h[i + 1] }); return p; };
 
-const tries: number[] = [], firm: number[] = []; let helped = 0;
-for (let i = 0; i < STAGE_COUNT; i++) {
-  const st = makeStage(i); let sim = new Sim(st); const l = draw(pts(st.hint), st, sim.w.solids), tag = `${st.no}단계 ${st.name}`;
-  tries.push(st.tries);
-  ok(sim.phase === 'ready', tag);
-  if (!l) { ok(false, `${tag}: 힌트 선을 그을 수 없음`); continue; }
-  const len = length(l), r = play(st, l, st.help ? { yawn: true } : {}); sim = r.sim; helped += st.help ? 1 : 0; if (st.help) { const v = steady(st, l); firm.push(v); ok(v >= 0.6, `${tag}: 하품 때가 달라지면 힌트로 잘 못 깸 ${v * 10}/10`); }
-  ok(sim.phase === 'won', `${tag}: 힌트로 못 깸 (${sim.why} ${sim.t.toFixed(1)}초)`);
-  ok(len <= st.par + 0.5, `${tag}: 힌트가 잉크 별 기준을 넘음 ${len.toFixed(0)}/${st.par}`);
-  ok(l.some((p) => Math.hypot(p.x - st.pearl.x, p.y - st.pearl.y) < 17), `${tag}: 힌트가 진주를 못 지남`);
-  const was = sim.phase; for (let k = 0; k < 180; k++) { sim.coast(); sim.step(); } ok(sim.phase === was, `${tag}: 끝난 뒤 승패가 바뀜`);
+const mean = (v: number[]) => Math.exp(v.reduce((a, b) => a + Math.log(b), 0) / v.length), table = {} as Record<Level, number[]>;
+for (const v of Object.keys(LEVELS) as Level[]) {
+  const tries: number[] = [], firm: number[] = []; let helped = 0; const name = LEVELS[v].name;
+  for (let i = 0; i < STAGE_COUNT; i++) {
+    const st = makeStage(i, {}, v); let sim = new Sim(st); const l = draw(pts(st.hint), st, sim.w.solids), tag = `${name} ${st.no}단계 ${st.name}`;
+    tries.push(st.tries);
+    if (!l) { ok(false, `${tag}: 힌트 선을 그을 수 없음`); continue; }
+    const len = length(l), r = play(st, l, st.help ? { yawn: true } : {}); sim = r.sim; if (st.help) { helped++; const q = steady(st, l); firm.push(q); ok(q >= 0.6, `${tag}: 하품 때가 달라지면 힌트로 잘 못 깸 ${q * 10}/10`); }
+    ok(sim.phase === 'won', `${tag}: 힌트로 못 깸 (${sim.why} ${sim.t.toFixed(1)}초)`);
+    ok(len <= st.par + 0.5, `${tag}: 힌트가 잉크 별 기준을 넘음 ${len.toFixed(0)}/${st.par}`);
+    ok(l.some((p) => Math.hypot(p.x - st.pearl.x, p.y - st.pearl.y) < 17), `${tag}: 힌트가 진주를 못 지남`);
+    const was = sim.phase; for (let k = 0; k < 180; k++) { sim.coast(); sim.step(); } ok(sim.phase === was, `${tag}: 끝난 뒤 승패가 바뀜`);
+  }
+  table[v] = tries; const ch = [0, 1, 2, 3, 4].map((c) => mean(tries.slice(c * 10, c * 10 + 10)));
+  console.log(`${name}: 장별 평균 시도 수 ${ch.map((q) => q.toFixed(1)).join(' → ')}, 힌트에 하품까지 필요한 단계 ${helped}개${firm.length ? `(누르는 때를 바꿔도 깨는 비율 ${Math.round(100 * firm.reduce((a, b) => a + b, 0) / firm.length)}%)` : ''}`);
+  for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${name}: ${c + 1}장이 ${c}장보다 쉬움`);
 }
-const avg = (c: number) => Math.exp(tries.slice(c * 10, c * 10 + 10).reduce((a, b) => a + Math.log(b), 0) / 10);
-const ch = [0, 1, 2, 3, 4].map(avg);
-console.log(`힌트 선에 하품까지 필요한 단계: ${helped}개, 누르는 때를 바꿔도 깨는 비율 평균 ${Math.round(100 * firm.reduce((a, b) => a + b, 0) / Math.max(1, helped))}%, 가장 낮은 곳 ${Math.round(100 * Math.min(1, ...firm))}%`);
-console.log('장별 평균 시도 수:', ch.map((v) => v.toFixed(1)).join(' → '));
-for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 쉬움`);
+for (let c = 0; c < 5; c++) { const [e, n, h] = (['easy', 'normal', 'hard'] as Level[]).map((v) => mean(table[v].slice(c * 10, c * 10 + 10))); ok(e <= n && n <= h, `${c + 1}장: 난이도 순서가 뒤집힘 ${e.toFixed(1)}/${n.toFixed(1)}/${h.toFixed(1)}`); }
+
+{ // 틈새꾼: 난이도마다 정한 수만큼 나오고, 돌아가 노려보다가 달려들고, 어려울수록 옆과 아래에서 더 온다
+  const side = {} as Record<Level, number>;
+  for (const v of Object.keys(LEVELS) as Level[]) {
+    let low = 0, all = 0, dives = 0, seen = 0, stages = 0, spots = 0;
+    for (let i = 0; i < STAGE_COUNT; i++) { const st = makeStage(i, {}, v), s = new Sim(st), l = draw(pts(st.hint), st, s.w.solids); if (!l) continue; s.start(l, length(l)); let d = 0; while (s.phase === 'run') { s.step(); for (const f of s.fish) if (s.frame % 6 === 0 && f.sleep <= 0 && Math.hypot(f.b.x - s.hippo.x, f.b.y - s.hippo.y) < 130) { all++; const a = Math.atan2(f.b.y - s.hippo.y, f.b.x - s.hippo.x); if (a > -Math.PI / 4 || a < -Math.PI * 3 / 4) low++; } d += s.events.filter((e) => e.t === 'dive').length; spots += s.events.filter((e) => e.t === 'spot').length; s.events.length = 0; } if (s.t > st.time * 0.8) { const n = s.fish.filter((f) => f.scout).length; ok(n <= st.scouts, '틈새꾼이 너무 많음'); if (st.scouts) { stages++; seen += d ? 1 : 0; } } dives += d; }
+    side[v] = low / all; console.log(`${LEVELS[v].name}: 하마 둘레의 피라니아 가운데 옆과 아래 ${Math.round(100 * side[v])}%, 달려들기 단계마다 ${(dives / STAGE_COUNT).toFixed(1)}번, 틈새꾼이 실제로 달려든 단계 ${seen}/${stages}`); ok(seen / stages > 0.8, `${v}: 틈새꾼이 할 일을 못 하는 단계가 많음`); ok(spots >= dives, '노려보지 않고 달려듦');
+  }
+  ok(side.easy < side.normal && side.normal < side.hard, '어려울수록 옆과 아래에서 더 오지 않음');
+}
 
 { // 덧그리기: 닿으면 한 몸, 떨어져 있으면 따로
   const st = makeStage(3), sim = new Sim(st), l = draw(pts(st.hint), st, sim.w.solids)!; sim.start(l.slice(0, 20), 95); for (let k = 0; k < 6; k++) sim.step();
@@ -98,6 +109,12 @@ for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 
   a.screen = 'title'; press(a, 'star'); ok((a.screen as string) === 'title', '별 방이 미리 열림'); for (let i = 1; i <= 20; i++) a.save.stars[i] = 7; ok(press(a, 'star') && a.bonus?.id === 2 && (a.screen as string) === 'bonus', '첫 화면의 별로 들어가지 못함'); go(a, 42); press(a, 'go on'); ok((a.screen as string) === 'title' && !!a.scene.wear?.crown, '별 방에서 첫 화면으로 돌아오지 못함');
   const b = boot({ stars: { ...a.save.stars, 30: 1 }, last: 31 }); press(b, 'go'); ok(b.screen === 'bonus', '이미 조건을 채운 사람에게 방이 열리지 않음');
   { const l = boot({}, true); ok(press(l, 'listen') && press(l, 'th3') && press(l, 'st3') && press(l, 'fxyawn') && l.listen?.id === 'ruin', '소리 들어 보기가 안 열림'); l.key('Escape'); ok(l.screen === 'title', '소리 들어 보기에서 나오지 못함'); }
+  { // 난이도: 처음은 보통이고 예전 별은 보통에 남는다. 별은 난이도마다 따로, 단계 열기와 숨은 방은 합쳐서 센다
+    const l = boot({ stars: { 1: 7, 2: 3 }, last: 3 }); ok(l.save.level === 'normal' && l.total === 5 && l.unlocked === 3, '예전 별이 보통에 남지 않음');
+    ok(press(l, 'lvhard') && l.total === 0 && l.unlocked === 3 && l.save.stars[1] === 7, '어려움으로 바꾸면 별이 섞이거나 단계가 잠김'); l.play(1); ok(l.st.level === 'hard' && l.st.scouts === 1, '고른 난이도로 시작하지 않음');
+    l.stars[1] = 1; l.screen = 'map'; ok(press(l, 'level') && (l.save.level as string) === 'easy' && (l.total as number) === 0 && press(l, 'level') && (l.total as number) === 5, '지도에서 난이도가 바뀌지 않음'); ok(best(l.save)[1] === 7 && l.save.more.hard[1] === 1, '합친 기록이 틀림');
+    const m = fresh(); for (let i = 1; i <= 30; i++) (i % 2 ? m.stars : m.more.easy)[i] = i <= 20 ? 7 : 1; ok(roomOpen(1, best(m)) && roomOpen(2, best(m)), '숨은 방이 난이도를 합쳐 세지 않음');
+  }
   const pub = boot({}), dev = boot({}, true); ok(!press(pub, 'test1') && !press(pub, 'test2') && !press(pub, 'listen'), '공개판에 시험용 단추가 보임'); ok(press(dev, 'test2') && dev.bonus?.id === 2 && !dev.save.seen.room2, '시험용 단추로 들어가지 못함');
 }
 console.log(bad ? `문제 ${bad}건` : '모두 통과'); process.exit(bad ? 1 : 0);
