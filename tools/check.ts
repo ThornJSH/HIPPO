@@ -5,6 +5,11 @@ import { DT, Sim } from '../src/game/sim.ts';
 import { length } from '../src/game/stroke.ts';
 import type { Pt } from '../src/game/types.ts';
 import { draw, play } from './strokes.ts';
+import { GemRoom, progress, roomOpen, StarRoom, tidy, worth } from '../src/game/bonus.ts';
+
+import { App } from '../src/ui/app.ts';
+import { fresh } from '../src/save.ts';
+import type { Save } from '../src/save.ts';
 
 let bad = 0;
 const ok = (c: boolean, m: string) => { if (!c) { bad++; console.log('  ✗', m); } };
@@ -56,5 +61,34 @@ for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 
 }
 { // 같은 선이면 같은 결과
   const run = () => { const st = makeStage(24), s = new Sim(st), l = draw(pts(st.hint), st, s.w.solids)!; s.start(l, length(l)); for (let k = 0; k < 5 / DT; k++) s.step(); return s.lines[0].x + s.lines[0].a + s.hippo.x; }; ok(run() === run(), '같은 입력인데 결과가 다름');
+}
+{ // 숨은 방: 여는 조건, 값 매기기, 끝까지 진행, 하품
+  const S = (n: number, b: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, b]));
+  ok(!roomOpen(1, S(29, 7)) && roomOpen(1, S(30, 1)), '방 1이 30단계에서 열리지 않음'); ok(!roomOpen(2, S(50, 3)) && !roomOpen(2, S(19, 7)) && roomOpen(2, S(20, 7)), '방 2가 별 셋 20단계에서 열리지 않음'); ok(progress(2, { ...S(5, 7), 6: 5 }) === 5, '별 셋 세기가 틀림');
+  ok(worth([1, 1, 1], false) === 6 && worth([1, 1, 1], true) === 12 && worth([1, 1, 1, 1, 1, 1], false) > 2 * worth([1, 1, 1], false), '많이 꿰어도 값이 커지지 않음');
+  const a = new GemRoom(3), pts0 = a.score; a.step(); const row = a.gems.slice(0, 5); a.pen(row[0], true); for (const g of row.slice(1)) a.pen(g, false); const got = a.release(); ok(got.n >= 5 && a.score > pts0, '선으로 꿰어지지 않음');
+  while (a.t < 9) a.step(); a.gauge = 1; let slept = 0, big = 0; while (!a.done) { a.step(); if (a.gauge >= 1 && a.fish.some((f) => f.sleep <= 0 && Math.abs(f.b.x - 200) < 60)) { a.yawn(); } slept = Math.max(slept, a.fish.filter((f) => f.sleep > 0).length); big = Math.max(big, a.gems.filter((g) => g.big).length); }
+  ok(slept >= 4 && big >= 4, `하품해도 보물이 나오지 않음 ${slept}/${big}`); ok(a.done && a.t < 33, '방 1이 끝나지 않음');
+  const run = (help: boolean) => { const r = new StarRoom(3); let next = 0.8; while (!r.done) { r.step(); r.events.length = 0; if (help && r.gauge >= 1) r.yawn(); if (help && r.t > next && r.ink > 230) { next = r.t + 2.2; const h = r.hippo.x, d = r.cloud < h ? 1 : -1, x0 = Math.max(12, Math.min(388, r.cloud - d * 55)), x1 = h - d * 12; const l = tidy(Array.from({ length: 21 }, (_, i) => ({ x: x0 + (x1 - x0) * i / 20, y: 430 + 5.5 * i })), r.ink); r.pen(l[0], true); r.pen(l[1], false, length(l)); r.place(l); } } return r.score; };
+  const idle = run(false), help = run(true); console.log(`숨은 방: 꿰기 ${got.n}개 ${got.pts}점, 잠든 피라니아 ${slept}마리, 별 받기 그냥 두면 ${idle}, 미끄럼틀 놓으면 ${help}`); ok(help > idle * 1.4, '미끄럼틀이 별을 모으지 못함');
+}
+{ // 화면 흐름: 예전 기록으로 켜도 별이 그대로이고, 30단계를 깨고 "다음 단계"를 누르면 방에 들렀다가 31단계로 간다. 공개판에는 시험용 단추가 없다
+  const grad = { addColorStop() {} }, ctx: any = new Proxy({}, { get: (_, k) => (k === 'measureText' ? () => ({ width: 40 }) : String(k).startsWith('create') ? () => grad : () => {}), set: () => true });
+  const boot = (save: Partial<Save>, test = false) => { const a = new App(ctx, { hippo: null as any, background: null as any }, { ...fresh(), ...save }, { sound: { play() {}, on: true, unlock() {} }, buzz() {}, make: () => ({ getContext: () => ctx }) as any, test }); a.resize(400, 800, 1); return a; };
+  const go = (a: App, sec: number) => { for (let i = 0; i < sec * 60; i++) { a.tick(1 / 60); if (i % 10 === 0) a.draw(); } a.draw(); };
+  const press = (a: App, id: string) => { a.draw(); const b = (a as any).btns.find((q: any) => q.id === id); if (!b) return false; const x = (b.x + b.w / 2 + a.ox) * a.s, y = (b.y + b.h / 2) * a.s; a.pointer('down', x, y); a.tick(0.05); a.pointer('up', x, y); return true; };
+  const stars: Record<string, number> = {}; for (let i = 1; i <= 29; i++) stars[i] = 1;
+  const old = { stars, sound: true, last: 30, seen: {}, open: false } as any, a = boot(old); // 새 칸이 없는 예전 기록
+  a.play(30); go(a, 2.2); const h = pts(a.st.hint).map((p) => [(p.x + a.ox) * a.s, (p.y + a.oy) * a.s] as const);
+  a.pointer('down', ...h[0]); for (const p of h.slice(1)) a.pointer('move', ...p); a.pointer('up', ...h[h.length - 1]);
+  for (let i = 0; i < 1200 && a.sim.phase === 'run'; i++) { a.tick(1 / 60); if (a.sim.gauge >= 1) a.key(' '); } go(a, 2.5);
+  if (a.sim.phase !== 'won') { a.save.stars[30] = 1; (a as any).next(); } else ok(press(a, 'next'), '다음 단계 단추가 없음');
+  ok(a.screen === 'bonus' && a.bonus?.id === 1, `30단계 뒤에 방이 열리지 않음(${a.sim.phase}, ${a.screen})`);
+  go(a, 38); ok(a.save.rooms[1] !== undefined && !!a.scene.wear?.pin && !a.scene.wear?.crown, '방 1의 기록과 장식이 남지 않음'); ok(press(a, 'go on') && a.screen === 'play' && a.no === 31, '방에서 31단계로 돌아오지 않음');
+  ok(Object.keys(a.save.stars).length === 30 && a.save.stars[7] === 1, '예전 별 기록이 바뀜');
+  a.chapter = 2; a.screen = 'map'; ok(press(a, 'clam') && (a.screen as string) === 'bonus', '조개로 다시 들어가지 못함'); press(a, 'leave'); ok(a.screen === 'map' && a.chapter === 2, '방에서 나오지 못함');
+  a.screen = 'title'; press(a, 'star'); ok((a.screen as string) === 'title', '별 방이 미리 열림'); for (let i = 1; i <= 20; i++) a.save.stars[i] = 7; ok(press(a, 'star') && a.bonus?.id === 2 && (a.screen as string) === 'bonus', '첫 화면의 별로 들어가지 못함'); go(a, 42); press(a, 'go on'); ok((a.screen as string) === 'title' && !!a.scene.wear?.crown, '별 방에서 첫 화면으로 돌아오지 못함');
+  const b = boot({ stars: { ...a.save.stars, 30: 1 }, last: 31 }); press(b, 'go'); ok(b.screen === 'bonus', '이미 조건을 채운 사람에게 방이 열리지 않음');
+  const pub = boot({}), dev = boot({}, true); ok(!press(pub, 'test1') && !press(pub, 'test2'), '공개판에 시험용 단추가 보임'); ok(press(dev, 'test2') && dev.bonus?.id === 2 && !dev.save.seen.room2, '시험용 단추로 들어가지 못함');
 }
 console.log(bad ? `문제 ${bad}건` : '모두 통과'); process.exit(bad ? 1 : 0);

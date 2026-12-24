@@ -10,8 +10,12 @@ import { Scene } from '../render/scene.ts';
 import { count, store } from '../save.ts';
 import type { Save } from '../save.ts';
 import type { Sound } from '../audio.ts';
+import { roomOpen } from '../game/bonus.ts';
+import type { RoomId } from '../game/bonus.ts';
+import { drawClam, twinkle } from '../render/bonus.ts';
+import { BonusView } from './bonus.ts';
 
-type Screen = 'title' | 'map' | 'play';
+type Screen = 'title' | 'map' | 'play' | 'bonus';
 interface Btn { x: number; y: number; w: number; h: number; id: string; fn: () => void }
 export interface Host { sound: Pick<Sound, 'play' | 'on' | 'unlock'>; buzz: (ms: number | number[]) => void; make: (w: number, h: number) => HTMLCanvasElement; test?: boolean }
 
@@ -40,6 +44,8 @@ export class App {
   private pearl = 0; private gotPearl = false;
   private intro = 0; private winT = 0; private loseT = 0; private hint = false; private slow = 1;
   private bits = 0; private wasFull = false; private deny = 0; private lastTick = 0; private starSnd = 0;
+  /** 숨은 방 */ bonus: BonusView | null = null;
+  /** 잠긴 조개나 별을 눌렀을 때 잠깐 뜨는 말 */ private toast: { s: string; x: number; y: number; at: number } | null = null;
   private swim: { f: Fish; y: number; v: number }[] = [];
 
   constructor(c: Ctx, img: Images, save: Save, host: Host) {
@@ -49,7 +55,7 @@ export class App {
     this.swim = ks.map((kind, i) => ({ y: 0.1 + i * 0.13, v: (i % 2 ? -1 : 1) * (34 + i * 7), f: { kind, b: { x: (i * 131) % 440, y: 0, vx: i % 2 ? -60 : 60, vy: 0 } as any, born: 0, ph: i * 1.7, recoil: 0, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0, dx: 1, dy: 0, face: 1, crew: false, rush: 0 } }));
     this.chapter = Math.floor((Math.min(save.last, STAGE_COUNT) - 1) / 10);
     this.no = Math.min(save.last, STAGE_COUNT);
-    this.load(this.no); this.intro = 9;
+    this.load(this.no); this.intro = 9; this.dress();
   }
 
   resize(w: number, h: number, dpr: number) {
@@ -68,6 +74,18 @@ export class App {
     this.winT = this.loseT = 0; this.hint = false; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
   }
   play(no: number) { this.load(no); this.intro = 0; this.screen = 'play'; this.hint = no === 1 && !this.save.stars[1]; /* 처음이면 따라 긋게 */ this.save.last = no; store(this.save); }
+  // ───── 숨은 방: 조건을 채우면 다음 단계로 가는 길에 한 번 저절로 열리고, 그 뒤로는 3장의 조개와 첫 화면의 별로 들어간다
+  isOpen(id: RoomId) { return roomOpen(id, this.save.stars) || this.save.rooms[id] !== undefined; }
+  enter(id: RoomId, after: () => void) { this.bonus = new BonusView(this, id, after); this.screen = 'bonus'; this.down = null; }
+  private visit(id: RoomId, after: () => void) { this.save.seen['room' + id] = 1; store(this.save); this.enter(id, after); }
+  /** 새로 열린 방이 있으면 들렀다 간다 */
+  private detour(go: () => void) {
+    const id = ([1, 2] as RoomId[]).find((i) => roomOpen(i, this.save.stars) && !this.save.seen['room' + i]);
+    if (id) this.visit(id, go); else go();
+  }
+  /** 받은 장식을 입힌다 */
+  dress() { const r = this.save.rooms, on = this.save.wear; this.scene.wear = on && (r[1] !== undefined || r[2] !== undefined) ? { pin: r[1] !== undefined, crown: r[2] !== undefined } : null; }
+  get dragging() { return !!this.down && this.down.moved; }
   retry(hint = false) { const it = this.intro; this.load(this.no); this.intro = Math.max(it, 1.6); this.hint = hint; }
 
   // ───────── 입력
@@ -79,13 +97,15 @@ export class App {
       const b = this.btns.slice().reverse().find((q) => u.x >= q.x && u.x <= q.x + q.w && u.y >= q.y && u.y <= q.y + q.h) || null;
       this.down = { x: px, y: py, at: this.t, btn: b, moved: false };
       if (!b && this.screen === 'play') this.pen(this.toStage(px, py), true);
+      if (!b && this.screen === 'bonus') this.bonus!.pen(this.toStage(px, py), true);
       return;
     }
     if (!this.down) return;
     if (Math.hypot(px - this.down.x, py - this.down.y) > 9) this.down.moved = true;
-    if (type === 'move') { if (!this.down.btn && this.screen === 'play') this.pen(this.toStage(px, py), false); return; }
+    if (type === 'move') { if (!this.down.btn && this.screen === 'bonus') this.bonus!.pen(this.toStage(px, py), false); if (!this.down.btn && this.screen === 'play') this.pen(this.toStage(px, py), false); return; }
     const d = this.down; this.down = null;
     this.host.sound.unlock(); // 휴대폰은 손을 뗄 때 소리가 풀린다
+    if (this.screen === 'bonus' && !d.btn) { this.bonus!.release(type === 'up' && !d.moved && this.t - d.at < 0.35); return; }
     if (type === 'cancel') { this.commit(); return; }
     if (d.btn) { const q = d.btn; if (u.x >= q.x - 12 && u.x <= q.x + q.w + 12 && u.y >= q.y - 12 && u.y <= q.y + q.h + 12) { this.host.sound.play('tap'); q.fn(); } return; }
     if (this.screen === 'map') { const dx = (px - d.x) / this.s; if (Math.abs(dx) > 50) this.page(dx < 0 ? 1 : -1); return; }
@@ -129,19 +149,21 @@ export class App {
     if (!this.gotPearl && this.onPearl(l)) { this.gotPearl = true; this.pearl = 0.01; this.host.sound.play('pearl'); this.scene.say(this.st.pearl.x, this.st.pearl.y - 20, '진주!', '#ffe3f4'); }
   }
   key(k: string) {
+    if (this.screen === 'bonus') { if (k === ' ') this.bonus!.yawn(); if (k === 'Escape') this.bonus!.after(); if (k === 'Enter' && this.bonus!.endT > 1.4) this.bonus!.after(); return; }
     if (this.screen === 'play') {
       if (k === 'r' || k === 'R') this.retry();
       else if (k === 'Escape') this.screen = 'map';
       else if (k === ' ') this.yawn();
       else if (k === 'Enter' && this.winT > 1) this.next();
-    } else if (this.screen === 'map') { if (k === 'ArrowRight') this.page(1); if (k === 'ArrowLeft') this.page(-1); if (k === 'Escape') this.screen = 'title'; } else if (k === 'Enter' || k === ' ') this.play(this.no);
+    } else if (this.screen === 'map') { if (k === 'ArrowRight') this.page(1); if (k === 'ArrowLeft') this.page(-1); if (k === 'Escape') this.screen = 'title'; } else if (k === 'Enter' || k === ' ') this.detour(() => this.play(this.no));
   }
   private page(d: number) { this.chapter = Math.max(0, Math.min(4, this.chapter + d)); }
-  private next() { if (this.no < STAGE_COUNT) this.play(this.no + 1); else { this.chapter = 4; this.screen = 'map'; } }
+  private next() { this.detour(() => { if (this.no < STAGE_COUNT) this.play(this.no + 1); else { this.chapter = 4; this.screen = 'map'; } }); }
 
   // ───────── 시간
   tick(dtReal: number) {
     const dt = Math.min(0.05, dtReal); this.t += dt; this.deny -= dt;
+    if (this.screen === 'bonus') { this.bonus!.tick(dt); return; }
     if (this.screen !== 'play') return;
     const sim = this.sim; this.intro += dt;
     const want = this.grafting ? 0.14 : this.loseT > 0 && this.loseT < 0.5 ? 0.25 : 1;
@@ -190,15 +212,16 @@ export class App {
     const c = this.c, k = this.dpr * this.s;
     this.btns = [];
     c.setTransform(k, 0, 0, k, 0, 0);
-    const W = this.sw / this.s, ch = this.screen === 'play' ? this.st.chapter : this.screen === 'map' ? this.chapter : 0;
+    const W = this.sw / this.s, ch = this.screen === 'play' ? this.st.chapter : this.screen === 'map' ? this.chapter : this.screen === 'bonus' ? 4 + this.bonus!.id : 0;
     this.scene.background(c, W, this.vh, ch, this.t);
     c.translate(this.ox, 0);
-    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else this.stage(W);
+    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else if (this.screen === 'bonus') this.bonus!.draw(W); else this.stage(W);
+    const q = this.toast; if (q && this.screen !== 'play') { const u = this.t - q.at; if (u > 1.6) this.toast = null; else txt(c, q.s, q.x, q.y - Math.min(8, u * 40), 17, '#fff', { stroke: INK, sw: 6, alpha: Math.min(1, (1.6 - u) * 3) }); }
   }
 
-  private pill(x: number, y: number, w: number, h: number, col: string, r = 99) { const c = this.c; rr(c, x, y, w, h, r); c.fillStyle = col; c.fill(); }
+  pill(x: number, y: number, w: number, h: number, col: string, r = 99) { const c = this.c; rr(c, x, y, w, h, r); c.fillStyle = col; c.fill(); }
   /** 도톰한 단추 */
-  private button(id: string, x: number, y: number, w: number, h: number, label: string, col: [string, string], fn: () => void, size = 22) {
+  button(id: string, x: number, y: number, w: number, h: number, label: string, col: [string, string], fn: () => void, size = 22) {
     const c = this.c, on = this.down?.btn?.id === id, d = on ? 3 : 0;
     rr(c, x, y + 5, w, h, 18); c.fillStyle = col[1]; c.fill(); c.lineWidth = 2.6; c.strokeStyle = INK; c.stroke();
     rr(c, x, y + d, w, h, 18); c.fillStyle = col[0]; c.fill(); c.stroke();
@@ -206,7 +229,7 @@ export class App {
     txt(c, label, x + w / 2, y + h / 2 + 2 + d, size, '#fff', { stroke: col[1], sw: 4, max: w - 20 });
     this.btns.push({ id, x, y, w, h: h + 5, fn });
   }
-  private icon(id: string, x: number, y: number, kind: string, fn: () => void, r = 19) {
+  icon(id: string, x: number, y: number, kind: string, fn: () => void, r = 19) {
     const c = this.c; circle(c, x, y, r); c.fillStyle = 'rgba(255,255,255,.92)'; c.fill(); c.lineWidth = 2.4; c.strokeStyle = INK; c.stroke();
     c.save(); c.translate(x, y); c.lineWidth = 3.2; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath();
     if (kind === 'back') { c.moveTo(3, -7); c.lineTo(-5, 0); c.lineTo(3, 7); c.stroke(); }
@@ -216,28 +239,48 @@ export class App {
     else if (kind === 'bulb') { c.arc(0, -2.5, 6.5, 2.4, 0.74); c.lineTo(2.8, 5); c.lineTo(-2.8, 5); c.closePath(); c.fillStyle = '#ffd84a'; c.fill(); c.lineWidth = 2.3; c.stroke(); c.beginPath(); c.moveTo(-2.4, 8.4); c.lineTo(2.4, 8.4); c.stroke(); }
     c.restore(); this.btns.push({ id, x: x - r - 4, y: y - r - 4, w: r * 2 + 8, h: r * 2 + 8, fn });
   }
-  private toggleSound = () => { this.save.sound = !this.save.sound; this.host.sound.on = this.save.sound; store(this.save); };
+  toggleSound = () => { this.save.sound = !this.save.sound; this.host.sound.on = this.save.sound; store(this.save); };
 
   private title() {
     const c = this.c, h = this.vh, t = this.t, top = h * 0.13;
     for (const q of this.swim) { const X = ((q.f.b.x + q.v * t) % 480 + 480) % 480 - 40; q.f.b.vx = q.v; drawFish(c, q.f, X, h * (0.1 + q.y * 0.8), { red: 15, mini: 10, dash: 16, smart: 15, puff: 15, big: 30 }[q.f.kind], t, { x: X + q.v, y: 0 }); }
     txt(c, '아기 하마', 200, top, 58, '#fff', { stroke: INK, sw: 13 }); txt(c, '구하기', 200, top + 62, 58, '#ffd84a', { stroke: INK, sw: 13 });
-    drawHippo(c, this.img.hippo, 200, h * 0.46 + Math.sin(t * 1.6) * 8, 96, t, { tilt: Math.sin(t * 1.1) * 0.06, yawn: t % 7 > 5.9 ? 0.9 - (t % 7 - 5.95) : 0 });
+    drawHippo(c, this.img.hippo, 200, h * 0.46 + Math.sin(t * 1.6) * 8, 96, t, { tilt: Math.sin(t * 1.1) * 0.06, yawn: t % 7 > 5.9 ? 0.9 - (t % 7 - 5.95) : 0, wear: this.scene.wear });
+    if (Object.keys(this.save.rooms).length) this.btns.push({ id: 'dress', x: 124, y: h * 0.46 - 80, w: 152, h: 160, fn: () => { this.save.wear = !this.save.wear; store(this.save); this.dress(); } }); // 하마를 누르면 장식을 벗고 쓴다
     const y = h * 0.7, n = this.save.last, fresh = !Object.keys(this.save.stars).length;
-    this.button('go', 70, y, 260, 60, fresh ? '시작하기' : `${n}단계 이어하기`, ['#ff6f8f', '#b3294f'], () => this.play(n), 27);
+    this.button('go', 70, y, 260, 60, fresh ? '시작하기' : `${n}단계 이어하기`, ['#ff6f8f', '#b3294f'], () => this.detour(() => this.play(n)), 27);
     this.button('map', 70, y + 78, 260, 50, '단계 고르기', ['#2fb5d8', '#12708f'], () => { this.screen = 'map'; }, 22);
-    star(c, 158, y + 158, 11, true); txt(c, `${this.total} / ${STAGE_COUNT * 3}`, 176, y + 159, 20, '#fff', { align: 'left', stroke: INK, sw: 5 });
+    this.gateStar(152, y + 160, 12); txt(c, `${this.total} / ${STAGE_COUNT * 3}`, 176, y + 161, 20, '#fff', { align: 'left', stroke: INK, sw: 5 });
+    if (this.host.test) ([1, 2] as RoomId[]).forEach((id) => { const X = id === 1 ? 14 : 204, Y = Math.min(h - 38, y + 186); this.pill(X, Y, 182, 30, 'rgba(18,48,60,.72)'); txt(c, `숨은 방 ${id} 들어가기 (시험용)`, X + 91, Y + 16, 14, '#fff', { max: 168 }); this.btns.push({ id: 'test' + id, x: X, y: Y - 5, w: 182, h: 40, fn: () => this.enter(id, () => { this.screen = 'title'; }) }); });
     this.icon('snd', 372, 30, this.save.sound ? 'sound' : 'mute', this.toggleSound);
+  }
+
+  /** 별 개수 옆의 별: 별 셋을 충분히 모으면 깨어나 숨은 방으로 데려간다 */
+  private gateStar(x: number, y: number, r: number) {
+    const c = this.c, t = this.t, awake = this.isOpen(2), nod = this.toast && this.toast.y > y - 60 && this.toast.y < y ? Math.sin(t * 30) * 0.2 : 0;
+    if (awake) { c.save(); c.translate(x, y); c.rotate(t * 0.5); c.fillStyle = 'rgba(255,240,160,.5)'; c.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; c.moveTo(0, 0); c.lineTo(Math.cos(a - 0.16) * r * 2.3, Math.sin(a - 0.16) * r * 2.3); c.lineTo(Math.cos(a + 0.16) * r * 2.3, Math.sin(a + 0.16) * r * 2.3); } c.fill(); c.restore(); }
+    const z = awake ? 1.22 + Math.sin(t * 4) * 0.1 : 1; c.save(); c.translate(x, y); c.rotate(awake ? Math.sin(t * 3) * 0.12 : nod); star(c, 0, 0, r * z, true);
+    c.strokeStyle = INK; c.lineWidth = 1.5; c.lineCap = 'round'; for (const d of [-1, 1]) { c.beginPath(); if (awake) { c.arc(d * r * 0.27, -r * 0.02, r * 0.09, 0, 7); c.fillStyle = INK; c.fill(); } else { c.arc(d * r * 0.28, -r * 0.06, r * 0.14, 0.2, Math.PI - 0.2); c.stroke(); } } c.restore();
+    if (awake) { const q = t % 1.3; if (q < 0.5) twinkle(c, x + r, y - r, 9 * Math.sin(q / 0.5 * Math.PI)); }
+    this.btns.push({ id: 'star', x: x - 24, y: y - 24, w: 48, h: 48, fn: () => { const from = this.screen; if (awake) this.visit(2, () => { this.screen = from; }); else this.toast = { s: '별이 꾸벅꾸벅 졸고 있어요', x: Math.min(290, Math.max(110, x)), y: y - 26, at: t }; } });
+  }
+  /** 3장 지도의 조개 */
+  private clam(x: number, y: number) {
+    const c = this.c, t = this.t, on = this.isOpen(1), fresh = on && !this.save.seen.room1, near = this.toast && this.toast.s.startsWith('조개');
+    if (on) { const q = t % 1.5; drawClam(c, x, y, 25 + (fresh ? Math.sin(t * 5) * 2 : 0), 0.7 + Math.sin(t * 2) * 0.2, t); if (q < 0.5) twinkle(c, x + 14, y - 20, 10 * Math.sin(q / 0.5 * Math.PI)); twinkle(c, x - 12, y - 12, 5 + 3 * Math.sin(t * 4)); }
+    else { c.save(); c.translate(near ? Math.sin(t * 40) * 1.5 : 0, 0); drawClam(c, x, y, 23, 0, t, true); c.restore(); const q = (t * 0.35) % 1; c.lineWidth = 1.6; c.strokeStyle = `rgba(255,255,255,${0.8 * (1 - q)})`; circle(c, x + 6 + Math.sin(q * 9) * 3, y - 16 - q * 26, 2 + q * 3); c.stroke(); }
+    this.btns.push({ id: 'clam', x: x - 28, y: y - 30, w: 56, h: 56, fn: () => { if (on) this.visit(1, () => { this.chapter = 2; this.screen = 'map'; }); else this.toast = { s: '조개가 꼭 닫혀 있어요', x: 300, y: y - 34, at: t }; } });
   }
 
   private map() {
     const c = this.c, h = this.vh, ch = this.chapter, un = this.unlocked;
     this.icon('back', 28, 32, 'back', () => { this.screen = 'title'; });
-    star(c, 308, 32, 10, true); txt(c, `${this.total}/${STAGE_COUNT * 3}`, 324, 33, 18, '#fff', { align: 'left', stroke: INK, sw: 5 });
+    this.gateStar(304, 32, 10); txt(c, `${this.total}/${STAGE_COUNT * 3}`, 324, 33, 18, '#fff', { align: 'left', stroke: INK, sw: 5 });
     txt(c, `${ch + 1}장`, 200, 58, 20, '#ffd84a', { stroke: INK, sw: 6 }); txt(c, CHAPTERS[ch].name, 200, 88, 32, '#fff', { stroke: INK, sw: 8, max: 250 });
     if (ch > 0) this.icon('pv', 36, 88, 'back', () => this.page(-1)); if (ch < 4) this.icon('nx', 364, 88, 'next', () => this.page(1));
     const y0 = 150, gap = (h - y0 - 84) / 9, pos = (i: number) => ({ x: 200 + Math.sin(i * 1.05 + 0.5) * 118, y: y0 + (9 - i) * gap });
     c.save(); c.lineCap = 'round'; c.lineJoin = 'round'; for (const [w, col] of [[15, 'rgba(18,48,60,.5)'], [8, 'rgba(255,255,255,.75)']] as [number, string][]) { c.lineWidth = w; c.strokeStyle = col; if (w === 8) c.setLineDash([1, 15]); c.beginPath(); for (let i = 0; i <= 36; i++) { const p = pos(i / 4); c.lineTo(p.x, p.y); } c.stroke(); } c.restore();
+    if (ch === 2) this.clam(350, y0 + gap * 0.25);
     for (let i = 0; i < 10; i++) {
       const no = ch * 10 + i + 1, p = pos(i), open = no <= un, bits = this.save.stars[no] || 0, boss = i === 9, r = boss ? 27 : 23, now = no === Math.min(un, this.save.last);
       if (now) { circle(c, p.x, p.y, r + 6 + Math.sin(this.t * 4) * 2); c.fillStyle = 'rgba(255,255,255,.55)'; c.fill(); }
@@ -277,6 +320,15 @@ export class App {
     for (let r = 0; r < 3; r++) { c.beginPath(); for (let x = -this.ox; x <= W - this.ox; x += 12) { const Y = y - 22 + r * 17 + Math.sin(x * 0.045 + this.t * (2.4 - r * 0.5) + r * 2) * 5; x === -this.ox ? c.moveTo(x, Y) : c.lineTo(x, Y); } c.stroke(); }
   }
 
+  pencil(x: number, y: number) { const c = this.c; c.save(); c.translate(x, y); c.rotate(0.7); c.lineWidth = 1.8; c.strokeStyle = INK; rr(c, -3.6, -11, 7.2, 15, 2); c.fillStyle = '#ffd84a'; c.fill(); c.stroke(); c.beginPath(); c.moveTo(-3.6, 4); c.lineTo(0, 11); c.lineTo(3.6, 4); c.closePath(); c.fillStyle = '#fff'; c.fill(); c.stroke(); c.restore(); }
+  /** 하품 게이지이자 단추 */
+  yawnButton(ty: number, g: number, dx: number, fn: () => void) {
+    const c = this.c, t = this.t, full = g >= 1, X = 130, w2 = 140, q = full ? 1 + Math.sin(t * 9) * 0.035 : 1;
+    c.save(); c.translate(200 + dx, ty); c.scale(q, q); c.translate(-200, -ty);
+    rr(c, X, ty - 20, w2, 40, 20); c.fillStyle = 'rgba(18,48,60,.85)'; c.fill(); c.save(); c.clip(); c.fillStyle = full ? '#ffb52e' : '#d98a4a'; c.fillRect(X, ty - 20, w2 * g, 40); c.restore(); rr(c, X, ty - 20, w2, 40, 20); c.lineWidth = 3; c.strokeStyle = full ? '#fff' : 'rgba(255,255,255,.55)'; c.stroke();
+    txt(c, full ? '톡! 하품하기' : '하품 모으는 중', 200, ty + 1, full ? 21 : 17, '#fff', { stroke: INK, sw: 4 }); c.restore();
+    if (full) this.btns.push({ id: 'yawn', x: X, y: ty - 24, w: w2, h: 48, fn });
+  }
   private hud() {
     const c = this.c, sim = this.sim, st = this.st, t = this.t, y = 29;
     this.icon('menu', 26, y, 'back', () => { this.chapter = st.chapter; this.screen = 'map'; });
@@ -295,7 +347,7 @@ export class App {
     const bx = 40, bw = 334, by = 56, f = Math.max(0, (sim.inkLeft - this.lineLen) / st.ink), px = bx + bw * (1 - st.par / st.ink), over = sim.used + this.lineLen > st.par + 0.5;
     rr(c, bx, by, bw, 13, 7); c.fillStyle = 'rgba(18,48,60,.72)'; c.fill();
     if (f > 0.01) { rr(c, bx + 2, by + 2, Math.max(9, (bw - 4) * f), 9, 5); c.fillStyle = f < 0.15 ? '#ff7a5c' : '#c3ec4e'; c.fill(); }
-    c.save(); c.translate(24, by + 6); c.rotate(0.7); c.lineWidth = 1.8; c.strokeStyle = INK; rr(c, -3.6, -11, 7.2, 15, 2); c.fillStyle = '#ffd84a'; c.fill(); c.stroke(); c.beginPath(); c.moveTo(-3.6, 4); c.lineTo(0, 11); c.lineTo(3.6, 4); c.closePath(); c.fillStyle = '#fff'; c.fill(); c.stroke(); c.restore();
+    this.pencil(24, by + 6);
     if (sim.phase === 'ready' && st.par < st.ink) { c.fillStyle = '#fff'; c.fillRect(px - 1, by - 1, 2, 15); } star(c, sim.phase === 'ready' ? Math.max(bx + 4, px) : bx + bw - 8, by + 6, 7.5, !over, 'rgba(255,255,255,.55)');
     // 안내, 힌트, 하품
     const bot = this.oy + 700 > this.vh - 4 ? this.vh : Math.min(this.vh, this.oy + 700 + 30), ty = bot - 29;
@@ -306,11 +358,7 @@ export class App {
     } else if (sim.phase === 'run') {
       const ink = Math.floor(sim.inkLeft);
       if (st.yawn) {
-        const g = sim.gauge, full = g >= 1, X = 130, w2 = 140, q = full ? 1 + Math.sin(t * 9) * 0.035 : 1, dx = this.deny > 0 ? Math.sin(t * 60) * 3 : 0;
-        c.save(); c.translate(200 + dx, ty); c.scale(q, q); c.translate(-200, -ty);
-        rr(c, X, ty - 20, w2, 40, 20); c.fillStyle = 'rgba(18,48,60,.85)'; c.fill(); c.save(); c.clip(); c.fillStyle = full ? '#ffb52e' : '#d98a4a'; c.fillRect(X, ty - 20, w2 * g, 40); c.restore(); rr(c, X, ty - 20, w2, 40, 20); c.lineWidth = 3; c.strokeStyle = full ? '#fff' : 'rgba(255,255,255,.55)'; c.stroke();
-        txt(c, full ? '톡! 하품하기' : '하품 모으는 중', 200, ty + 1, full ? 21 : 17, '#fff', { stroke: INK, sw: 4 }); c.restore();
-        if (full) this.btns.push({ id: 'yawn', x: X, y: ty - 24, w: w2, h: 48, fn: () => this.yawn() });
+        this.yawnButton(ty, sim.gauge, this.deny > 0 ? Math.sin(t * 60) * 3 : 0, () => this.yawn());
       }
       if (ink >= 30 && !this.grafting) txt(c, '그어서 덧그리기', st.yawn ? 66 : 200, ty + 1, st.yawn ? 15 : 18, '#fff', { stroke: INK, sw: 5, max: 118 });
     }
@@ -326,19 +374,19 @@ export class App {
     }
   }
 
-  private card(y: number, h: number, a: number) {
+  card(y: number, h: number, a: number) {
     const c = this.c; c.fillStyle = `rgba(8,26,40,${0.45 * a})`; c.fillRect(-this.ox, 0, 400 + this.ox * 2, this.vh);
     c.globalAlpha = a; rr(c, 34, y + 7, 332, h, 28); c.fillStyle = INK; c.fill(); rr(c, 34, y, 332, h, 28); c.fillStyle = '#fffaf0'; c.fill(); c.lineWidth = 3.4; c.strokeStyle = INK; c.stroke();
   }
   private panelWin() {
-    const c = this.c, u = this.winT - 0.95, a = Math.min(1, u * 5), h = 334, y = (this.vh - h) / 2 + (1 - a) * 30;
+    const c = this.c, u = this.winT - 0.95, a = Math.min(1, u * 5), h = 344, y = (this.vh - h) / 2 + (1 - a) * 30;
     c.save(); this.card(y, h, a);
     txt(c, this.no === STAGE_COUNT ? '모두 지켜 냈어요!' : `${this.no}단계 지켰어요!`, 200, y + 40, 31, '#2c8a3a', { max: 300 });
     for (let k = 0; k < 3; k++) { const q = Math.max(0, Math.min(1, (u - 0.05 - k * 0.28) * 5)), on = !!(this.bits & (1 << k)); star(c, 200 + (k - 1) * 84, y + 100 - (k === 1 ? 8 : 0), 27, false); if (on && q > 0) star(c, 200 + (k - 1) * 84, y + 100 - (k === 1 ? 8 : 0), 27 * (1.5 - 0.5 * q), true); }
-    const L: [string, string, boolean][] = [['끝까지 지키기', `${this.st.time}초`, true], ['잉크 아끼기', `${Math.round(this.sim.used)} / ${this.st.par}`, !!(this.bits & 2)], ['진주 지나가기', this.bits & 4 ? '찾았어요' : '아직', !!(this.bits & 4)]];
-    L.forEach(([n, v, on], i) => { const Y = y + 154 + i * 27; star(c, 76, Y - 1, 8, on); txt(c, n, 94, Y, 18, INK, { align: 'left' }); txt(c, v, 336, Y, 18, on ? '#2c8a3a' : '#8a96a0', { align: 'right' }); });
-    this.button('next', 60, y + 240, 176, 56, this.no === STAGE_COUNT ? '단계 고르기' : '다음 단계', ['#5cc04a', '#2a7a24'], () => this.next(), 25);
-    this.button('again', 250, y + 240, 90, 56, '다시', ['#2fb5d8', '#12708f'], () => this.retry(), 21);
+    const L: [string, string, boolean][] = [['끝까지 지키기', `${this.st.time}초`, true], ['잉크 아끼기', `${Math.round(this.sim.used)} 사용`, !!(this.bits & 2)], ['진주 지나가기', this.bits & 4 ? '찾았어요' : '아직', !!(this.bits & 4)]];
+    L.forEach(([n, v, on], i) => { const Y = y + 154 + i * 27 + (i === 2 ? 18 : 0); star(c, 76, Y - 1, 8, on); txt(c, n, 94, Y, 18, INK, { align: 'left' }); txt(c, v, 336, Y, 18, on ? '#2c8a3a' : '#8a96a0', { align: 'right' }); if (i === 1) txt(c, `${this.st.par} 이하로 쓰면 별을 받아요`, 336, Y + 20, 14.5, '#5b6d78', { align: 'right' }); });
+    this.button('next', 60, y + 256, 176, 56, this.no === STAGE_COUNT ? '단계 고르기' : '다음 단계', ['#5cc04a', '#2a7a24'], () => this.next(), 25);
+    this.button('again', 250, y + 256, 90, 56, '다시', ['#2fb5d8', '#12708f'], () => this.retry(), 21);
     c.restore();
   }
   private panelLose() {

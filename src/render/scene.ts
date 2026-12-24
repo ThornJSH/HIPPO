@@ -4,6 +4,7 @@ import { LIFT, YAWN_R, H, W } from '../game/sim.ts';
 import type { FishKind, Stage } from '../game/types.ts';
 import { circle, drawFish, drawHippo, drawLog, drawNest, drawPearl, drawRock, drawSolid, drawVine, INK, strands, txt } from './art.ts';
 import type { Ctx, Images } from './art.ts';
+import type { Wear } from './bonus.ts';
 
 interface Bit { x: number; y: number; vx: number; vy: number; r: number; life: number; max: number; col: string; kind: 'dot' | 'bubble' | 'ring' | 'leaf' | 'text'; s?: string }
 interface Pose { x: number; y: number; a: number }
@@ -11,12 +12,14 @@ interface Pose { x: number; y: number; a: number }
 const TINT = [ // [위, 아래, 섞는 세기, 뒷그림을 가져오는 가로 위치]
   ['#3fd0e8', '#0f8fb8', 0.32, 0.5], ['#38c79a', '#0b6b63', 0.5, 0.42], ['#7fb4e8', '#33508f', 0.5, 0.58],
   ['#4b3f8f', '#120f33', 0.72, 0.46], ['#5b7fa6', '#1b2b48', 0.66, 0.54],
+  ['#4a35a6', '#150d40', 0.82, 0.46], ['#23276e', '#7a4f9a', 0.8, 0.54], // 숨은 방 둘
 ] as const;
 
 export class Scene {
   bits: Bit[] = [];
   shake = 0;
   born: number[] = [];
+  /** 하마가 단 장식 */ wear: Wear | null = null;
   private poses = new Map<object, Pose>();
   private bg: HTMLCanvasElement | null = null;
   private bgKey = '';
@@ -103,7 +106,7 @@ export class Scene {
     if (o.hint) { c.save(); c.globalAlpha = 0.55 + 0.3 * Math.sin(t * 4); c.strokeStyle = '#fff'; c.lineWidth = 7; c.lineCap = 'round'; c.lineJoin = 'round'; c.setLineDash([1, 13]); c.beginPath(); const n = st.hint; for (let i = 0; i < n.length; i += 2) c.lineTo(n[i], n[i + 1]); c.stroke(); c.setLineDash([]); circle(c, n[0], n[1], 9); c.fillStyle = '#ffd84a'; c.fill(); c.lineWidth = 2.5; c.strokeStyle = INK; c.stroke(); c.restore(); }
     const fear = sim.phase === 'run' ? Math.max(0, 1 - sim.danger / 70) : 0;
     const popped = o.loseT > 0 && sim.why !== 'fall' ? 1 : 0;
-    drawHippo(c, this.img.hippo, h.x, h.y - (popped ? o.loseT * 26 : 0), sim.hippo.r, t, { tilt: Math.max(-0.35, Math.min(0.35, sim.hippo.vx * 0.002)) + (popped ? Math.sin(t * 4) * 0.2 : 0), danger: fear, yawn: sim.yawning, joy: o.winT > 0 ? 1 : 0, popped, sad: o.loseT > 0 });
+    drawHippo(c, this.img.hippo, h.x, h.y - (popped ? o.loseT * 26 : 0), sim.hippo.r, t, { tilt: Math.max(-0.35, Math.min(0.35, sim.hippo.vx * 0.002)) + (popped ? Math.sin(t * 4) * 0.2 : 0), danger: fear, yawn: sim.yawning, joy: o.winT > 0 ? 1 : 0, popped, sad: o.loseT > 0, wear: this.wear });
     for (const b of sim.w.bodies) if (b.tag === 'rock') { const p = this.at(b, k); drawRock(c, p.x, p.y, b.r, p.a); }
     sim.lines.forEach((b) => { const p = this.at(b, k); drawVine(c, strands(b, p.x, p.y, p.a), Math.min(1, sim.t * 1.6)); });
     for (const s of sim.w.solids) if (s.tag === 'jelly') { const p = this.at(s, k); drawSolid(c, s, p.x, p.y, 0, t, 0); }
@@ -121,6 +124,10 @@ export class Scene {
       for (const f of sim.fish) if (f.sleep <= 0) { const p = this.at(f.b, k); circle(c, p.x + f.face * f.b.r * 0.5, p.y - f.b.r * 0.26, Math.max(1.6, f.b.r * 0.2)); c.fillStyle = 'rgba(255,240,150,.9)'; c.fill(); }
     }
     if (sim.phase === 'run') for (const r of sim.warnings) { const q = Math.abs(Math.sin(t * 12)); c.save(); c.globalAlpha = 0.5 + 0.5 * q; txt(c, '!', r.x, 88, 34, '#ffd84a', { stroke: '#8f1d16', sw: 7 }); c.restore(); }
+    this.effects(c);
+  }
+  /** 입자와 글자 */
+  effects(c: Ctx) {
     for (const b of this.bits) {
       const a = Math.min(1, b.life / b.max * 1.6); c.globalAlpha = a;
       if (b.kind === 'ring') { circle(c, b.x, b.y, b.r * (1 - (b.life / b.max) ** 2)); c.lineWidth = 7 * b.life / b.max + 1; c.strokeStyle = b.col; c.stroke(); }

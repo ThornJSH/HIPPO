@@ -2,6 +2,8 @@
 import type { FishKind } from '../game/types.ts';
 import type { Fish } from '../game/sim.ts';
 import type { Body, Solid } from '../game/physics.ts';
+import { drawWear } from './bonus.ts';
+import type { Wear } from './bonus.ts';
 
 export type Ctx = CanvasRenderingContext2D;
 export const INK = '#12303c';
@@ -91,7 +93,7 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
 }
 
 // ───────── 하마가 탄 공기 방울
-export function drawHippo(c: Ctx, img: CanvasImageSource, x: number, y: number, r: number, t: number, o: { tilt?: number; danger?: number; yawn?: number; joy?: number; popped?: number; sad?: boolean }) {
+export function drawHippo(c: Ctx, img: CanvasImageSource, x: number, y: number, r: number, t: number, o: { tilt?: number; danger?: number; yawn?: number; joy?: number; popped?: number; sad?: boolean; wear?: Wear | null }) {
   c.save(); c.translate(x, y);
   const joy = o.joy || 0, fear = o.danger && o.danger > 0 ? o.danger : 0;
   const wob = 1 + Math.sin(t * 3) * 0.012;
@@ -101,6 +103,7 @@ export function drawHippo(c: Ctx, img: CanvasImageSource, x: number, y: number, 
   c.rotate((o.tilt || 0) + (joy ? Math.sin(t * 7) * 0.12 : 0));
   const s = r * 1.86; c.drawImage(img, -s / 2, -s / 2 + r * 0.02, s, s);
   const k = s / 140;
+  if (o.wear) drawWear(c, k, o.wear);
   if (o.yawn && o.yawn > 0) { // 하품: 커다란 입
     const q = Math.sin(Math.min(1, o.yawn / 0.9) * Math.PI);
     c.save(); c.translate(-1 * k, -16 * k); c.fillStyle = '#8c2447'; c.strokeStyle = '#7a2a4a'; c.lineWidth = 2.4 * k; c.beginPath(); c.ellipse(0, 6 * k * q, 21 * k, (4 + 24 * q) * k, 0, 0, TAU); c.fill(); c.stroke();
