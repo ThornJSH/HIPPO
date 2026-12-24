@@ -85,6 +85,7 @@ export class App {
     if (Math.hypot(px - this.down.x, py - this.down.y) > 9) this.down.moved = true;
     if (type === 'move') { if (!this.down.btn && this.screen === 'play') this.pen(this.toStage(px, py), false); return; }
     const d = this.down; this.down = null;
+    this.host.sound.unlock(); // 휴대폰은 손을 뗄 때 소리가 풀린다
     if (type === 'cancel') { this.commit(); return; }
     if (d.btn) { const q = d.btn; if (u.x >= q.x - 12 && u.x <= q.x + q.w + 12 && u.y >= q.y - 12 && u.y <= q.y + q.h + 12) { this.host.sound.play('tap'); q.fn(); } return; }
     if (this.screen === 'map') { const dx = (px - d.x) / this.s; if (Math.abs(dx) > 50) this.page(dx < 0 ? 1 : -1); return; }

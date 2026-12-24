@@ -18,7 +18,7 @@ async function boot() {
   });
   let top = 2.5; // 선명도 상한. 느린 기기에서는 아래에서 스스로 낮춘다
   const fit = () => {
-    const w = innerWidth, h = innerHeight, d = Math.min(top, devicePixelRatio || 1);
+    const w = Math.max(160, innerWidth), h = Math.max(240, innerHeight), d = Math.min(top, devicePixelRatio || 1);
     cv.width = Math.round(w * d); cv.height = Math.round(h * d); app.resize(w, h, d);
   };
   addEventListener('resize', fit); fit();
