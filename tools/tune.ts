@@ -45,7 +45,8 @@ export function attempts(st: Stage, players: number, seed: number, skill: Skill 
   for (let i = 0; i < players; i++) sum += Math.log(learner(st, rng(seed * 100 + i), CAP, undefined, skill));
   return Math.exp(sum / players);
 }
-const params = (d: number) => ({ speed: +(0.72 + 0.8 * d).toFixed(3), count: +(0.7 + 1.0 * d).toFixed(3), ink: Math.round((440 - 235 * d) / 5) * 5 });
+// 0보다 작은 쪽에서는 천천히 줄여서 떼가 두세 마리로 휑해지지 않게 한다
+const params = (d: number) => ({ speed: +(0.72 + (d < 0 ? 0.5 : 0.8) * d).toFixed(3), count: +(0.7 + (d < 0 ? 0.45 : 1) * d).toFixed(3), ink: Math.round((440 - 235 * d) / 5) * 5 });
 
 function tuneOne(no: number): Tuned & { got: number; want: number; d: number } {
   // 협동 들어올리기가 나오는 단계는 하품으로 받아치는 플레이어로 잰다. 힌트는 되도록 손을 안 써도 버티는 선으로 고른다.
@@ -54,7 +55,7 @@ function tuneOne(no: number): Tuned & { got: number; want: number; d: number } {
   const cap = Math.min(1, makeStage(i).crew ? 0.5 + 0.025 * no : 0.3 + 0.022 * no); // 앞 단계는 정신없지 않게
   // 세기가 0보다 작으면 물고기는 더 적고 느리고 잉크는 더 넉넉하다(지형이 어려운 단계용)
   let bot = -0.45, top = cap;
-  if (LV !== 'normal') { const mid = (make(i).speed - 0.72) / 0.8; [bot, top] = LV === 'easy' ? [mid - 0.3, mid + 0.05] : [mid - 0.1, Math.min(1.05, mid + 0.3)]; bot = Math.max(-0.45, bot); }
+  if (LV !== 'normal') { const q = make(i).speed - 0.72, mid = q / (q < 0 ? 0.5 : 0.8); [bot, top] = LV === 'easy' ? [mid - 0.3, mid + 0.05] : [mid - 0.1, Math.min(1.05, mid + 0.3)]; bot = Math.max(-0.45, bot); }
   let lo = bot, hi = top, d = (lo + top) / 2, best = { d, got: 0, e: 9 };
   for (let it = 0; it < 6; it++) {
     const got = attempts(makeStage(i, params(d)), 18, no * 10 + it, skill), e = Math.abs(Math.log(got / want));

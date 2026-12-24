@@ -108,8 +108,8 @@ export class Sim {
       for (let i = 0; i < cnt; i++) this.queue.push({ at: (n.at ?? 0.25) + i * gap, kind: n.kind, x: n.x, y: n.y });
     }
     this.queue.sort((a, b) => a.at - b.at);
-    { // 틈새꾼은 떼 사이사이에 고르게 섞는다. 덩치 큰 녀석은 빼고, 보통 녀석이 적어도 둘은 남게 한다
-      const can = this.queue.filter((q) => q.kind !== 'big' && q.kind !== 'puff'), n = Math.min(st.scouts, Math.max(0, can.length - 2));
+    { // 틈새꾼은 떼 사이사이에 고르게 섞는다. 덩치 큰 녀석은 빼고, 많아도 절반까지만 시킨다
+      const can = this.queue.filter((q) => q.kind !== 'big' && q.kind !== 'puff'), n = Math.min(st.scouts, Math.ceil(can.length / 2));
       for (let k = 0; k < n; k++) can[Math.floor((k + 0.4) * can.length / n)].scout = true;
     }
   }
