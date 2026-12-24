@@ -1,5 +1,6 @@
 // 그림 조각들. 전부 캔버스 도형으로 그리고, 하마와 배경만 그림 파일을 쓴다.
 import type { FishKind } from '../game/types.ts';
+import { YAWN } from '../game/sim.ts';
 import type { Fish } from '../game/sim.ts';
 import type { Body, Solid } from '../game/physics.ts';
 import { drawWear } from './bonus.ts';
@@ -44,13 +45,15 @@ const COL: Record<FishKind, [string, string, string]> = { // 몸, 배, 지느러
 export const fishColor = (k: FishKind) => COL[k][0];
 
 export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: number, look: { x: number; y: number }) {
-  const [body, belly, fin] = COL[f.kind], asleep = f.sleep > 0, b = f.b;
+  const [body, belly, fin] = COL[f.kind], asleep = f.sleep > 0, b = f.b, stir = asleep && f.sleep < YAWN.stir, perk = f.perk || 0;
   const sp = Math.hypot(b.vx, b.vy);
   let ang = f.crew || f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
   let flip = Math.cos(ang) < 0 ? -1 : 1;
   if (asleep) { flip = f.face; ang = flip < 0 ? Math.PI - 0.15 : 0.15; } else f.face = flip;
   c.save(); c.translate(x, y);
   if (f.mode === 1 && f.kind !== 'puff') c.translate(Math.sin(t * 90) * 1.6, 0);
+  if (stir) c.rotate(Math.sin(t * 34) * 0.12); // 깨어나기 바로 앞: 꿈틀
+  if (perk > 0) c.translate(Math.sin(t * 55) * perk * 2, 0); // 버티거나 막 깨어남: 도리도리
   c.scale(flip, 1); c.rotate(flip < 0 ? Math.PI - ang : ang);
   const s = r * 1.18; c.scale(s, s);
   if (f.mode === 2 && f.kind !== 'puff') c.scale(1.18, 0.86);
@@ -75,9 +78,10 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   if (!asleep) { c.fillStyle = '#fff'; c.beginPath(); for (let i = 0; i < 3; i++) { const q = 0.92 - i * 0.18; c.moveTo(q, 0.1); c.lineTo(q - 0.08, 0.1 + 0.16 + open * 0.3); c.lineTo(q - 0.16, 0.13); } c.fill(); }
   // 눈
   const ex = 0.42, ey = -0.22;
-  if (asleep) { c.beginPath(); c.arc(ex, ey, 0.2, 0.15, Math.PI - 0.15); c.stroke(); }
+  if (stir && Math.sin(t * 16) > 0) { circle(c, ex, ey, 0.25); c.fillStyle = '#fff'; c.fill(); c.stroke(); circle(c, ex + 0.05, ey + 0.09, 0.1); c.fillStyle = INK; c.fill(); c.beginPath(); c.arc(ex, ey, 0.25, Math.PI, 0); c.closePath(); c.fillStyle = body; c.fill(); c.stroke(); } // 반쯤 뜬 눈
+  else if (asleep) { c.beginPath(); c.arc(ex, ey, 0.2, 0.15, Math.PI - 0.15); c.stroke(); }
   else {
-    circle(c, ex, ey, 0.27); c.fillStyle = '#fff'; c.fill(); c.stroke(); circle(c, ex + 0.08, ey + 0.03, 0.12); c.fillStyle = INK; c.fill();
+    const w = perk > 0 ? 0.4 : 0.27; circle(c, ex, ey, w); c.fillStyle = '#fff'; c.fill(); c.stroke(); circle(c, ex + 0.08, ey + 0.03, perk > 0 ? 0.09 : 0.12); c.fillStyle = INK; c.fill();
     if (f.kind !== 'mini' && f.kind !== 'puff') { c.lineWidth *= 1.3; c.beginPath(); c.moveTo(ex - 0.26, ey - 0.36); c.lineTo(ex + 0.28, ey - 0.16); c.stroke(); c.lineWidth /= 1.3; }
   }
   if (f.kind === 'smart') { c.strokeStyle = '#ffd84a'; c.lineWidth = 0.13; circle(c, ex, ey, 0.36); c.stroke(); c.beginPath(); c.moveTo(ex - 0.36, ey); c.lineTo(-0.5, ey - 0.12); c.stroke(); c.strokeStyle = INK; }
@@ -89,7 +93,8 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   // 옆지느러미
   c.fillStyle = fin; c.beginPath(); c.ellipse(-0.2, 0.22 + wag * 0.1, 0.26, 0.14, 0.5 + wag, 0, TAU); c.fill();
   c.restore();
-  if (asleep) for (let i = 0; i < 2; i++) { const k = (t * 0.7 + f.ph + i * 0.5) % 1; txt(c, 'Z', x + r * 0.6 + k * 10, y - r - k * 20, 9 + k * 7, '#fff', { alpha: 1 - k, stroke: 'rgba(18,48,60,.6)', sw: 2.5 }); }
+  if (perk > 0 && !asleep) { c.save(); c.globalAlpha *= Math.min(1, perk * 3); c.lineCap = 'round'; for (const [w, col] of [[4.4, INK], [2.2, '#ffd84a']] as const) { c.lineWidth = w; c.strokeStyle = col; c.beginPath(); for (const a of [-2.2, -1.57, -0.94]) { c.moveTo(x + Math.cos(a) * r * 1.5, y + Math.sin(a) * r * 1.5); c.lineTo(x + Math.cos(a) * (r * 1.5 + 6), y + Math.sin(a) * (r * 1.5 + 6)); } c.stroke(); } c.restore(); } // 번쩍
+  if (asleep && !stir) for (let i = 0; i < 2; i++) { const k = (t * 0.7 + f.ph + i * 0.5) % 1; txt(c, 'Z', x + r * 0.6 + k * 10, y - r - k * 20, 9 + k * 7, '#fff', { alpha: 1 - k, stroke: 'rgba(18,48,60,.6)', sw: 2.5 }); }
 }
 
 // ───────── 하마가 탄 공기 방울

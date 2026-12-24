@@ -10,8 +10,8 @@ async function boot() {
   const A = (window as any).HIPPO_ASSETS || {}, base = import.meta.env.BASE_URL;
   const [hippo, background] = await Promise.all([pic(A.hippo || `${base}assets/hippo.png`), pic(A.background || `${base}assets/background.png`), document.fonts?.load('20px Jua', '하마').catch(() => null)]);
   document.getElementById('msg')!.textContent = '';
-  const app = new App(c, { hippo, background }, load(), {
-    sound: new Sound(),
+  const sound = new Sound(), app = new App(c, { hippo, background }, load(), {
+    sound,
     buzz: (ms) => { try { navigator.vibrate?.(ms); } catch { /* 없는 기기 */ } },
     make: (w, h) => { const m = document.createElement('canvas'); m.width = Math.max(1, w); m.height = Math.max(1, h); return m; },
     test: !!(window as any).HIPPO_TEST,
@@ -29,12 +29,14 @@ async function boot() {
   cv.addEventListener('pointerup', end('up')); cv.addEventListener('pointercancel', end('cancel'));
   for (const k of ['touchstart', 'touchmove', 'contextmenu']) cv.addEventListener(k, (e) => e.preventDefault(), { passive: false });
   addEventListener('keydown', (e) => { if (e.key === ' ') e.preventDefault(); app.key(e.key); });
+  // 다른 앱으로 가거나 화면을 끄면 소리를 멈춘다
+  document.addEventListener('visibilitychange', () => sound.hide(document.hidden)); addEventListener('pagehide', () => sound.hide(true)); addEventListener('pageshow', () => sound.hide(document.hidden));
   let last = performance.now(), slow = 0;
   const loop = (now: number) => {
     const ms = now - last; last = now;
     slow = ms > 24 && ms < 200 ? slow + 1 : Math.max(0, slow - 0.5);
     if (slow > 50 && top > 1.25) { slow = 0; top = Math.max(1.25, Math.min(top, devicePixelRatio || 1) - 0.5); fit(); }
-    app.tick(ms / 1000); app.draw(); requestAnimationFrame(loop);
+    app.tick(ms / 1000); app.draw(); sound.work(ms > 22 ? 1.5 : 4); requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop); // 그리기 고리는 여기 하나뿐이다
 }

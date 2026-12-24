@@ -4,7 +4,7 @@ import { makeStage, STAGE_COUNT } from '../src/game/stages.ts';
 import { DT, Sim } from '../src/game/sim.ts';
 import { length } from '../src/game/stroke.ts';
 import type { Pt } from '../src/game/types.ts';
-import { draw, play } from './strokes.ts';
+import { draw, LATES, play, steady } from './strokes.ts';
 import { GemRoom, progress, roomOpen, StarRoom, tidy, worth } from '../src/game/bonus.ts';
 
 import { App } from '../src/ui/app.ts';
@@ -15,13 +15,13 @@ let bad = 0;
 const ok = (c: boolean, m: string) => { if (!c) { bad++; console.log('  ✗', m); } };
 const pts = (h: number[]) => { const p: Pt[] = []; for (let i = 0; i < h.length; i += 2) p.push({ x: h[i], y: h[i + 1] }); return p; };
 
-const tries: number[] = []; let helped = 0;
+const tries: number[] = [], firm: number[] = []; let helped = 0;
 for (let i = 0; i < STAGE_COUNT; i++) {
   const st = makeStage(i); let sim = new Sim(st); const l = draw(pts(st.hint), st, sim.w.solids), tag = `${st.no}단계 ${st.name}`;
   tries.push(st.tries);
   ok(sim.phase === 'ready', tag);
   if (!l) { ok(false, `${tag}: 힌트 선을 그을 수 없음`); continue; }
-  const len = length(l), r = play(st, l, st.help ? { yawn: true } : {}); sim = r.sim; helped += st.help ? 1 : 0;
+  const len = length(l), r = play(st, l, st.help ? { yawn: true } : {}); sim = r.sim; helped += st.help ? 1 : 0; if (st.help) { const v = steady(st, l); firm.push(v); ok(v >= 0.6, `${tag}: 하품 때가 달라지면 힌트로 잘 못 깸 ${v * 10}/10`); }
   ok(sim.phase === 'won', `${tag}: 힌트로 못 깸 (${sim.why} ${sim.t.toFixed(1)}초)`);
   ok(len <= st.par + 0.5, `${tag}: 힌트가 잉크 별 기준을 넘음 ${len.toFixed(0)}/${st.par}`);
   ok(l.some((p) => Math.hypot(p.x - st.pearl.x, p.y - st.pearl.y) < 17), `${tag}: 힌트가 진주를 못 지남`);
@@ -29,7 +29,7 @@ for (let i = 0; i < STAGE_COUNT; i++) {
 }
 const avg = (c: number) => Math.exp(tries.slice(c * 10, c * 10 + 10).reduce((a, b) => a + Math.log(b), 0) / 10);
 const ch = [0, 1, 2, 3, 4].map(avg);
-console.log(`힌트 선에 하품까지 필요한 단계: ${helped}개`);
+console.log(`힌트 선에 하품까지 필요한 단계: ${helped}개, 누르는 때를 바꿔도 깨는 비율 평균 ${Math.round(100 * firm.reduce((a, b) => a + b, 0) / Math.max(1, helped))}%, 가장 낮은 곳 ${Math.round(100 * Math.min(1, ...firm))}%`);
 console.log('장별 평균 시도 수:', ch.map((v) => v.toFixed(1)).join(' → '));
 for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 쉬움`);
 
@@ -39,28 +39,36 @@ for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 
   sim.graft([a, { x: a.x + 6, y: a.y - 5 }, { x: a.x + 12, y: a.y - 10 }, { x: a.x + 18, y: a.y - 14 }], 24); ok(sim.lines.length === 1 && sim.lines[0].mass > m0, '덧그은 선이 붙지 않음');
   sim.graft([{ x: 30, y: 300 }, { x: 40, y: 300 }, { x: 50, y: 300 }], 20); ok(sim.lines.length === 2, '떨어진 선이 따로 서지 않음');
 }
-{ // 하품: 가까운 녀석이 잠들고 멀리 있는 녀석에게도 옮는다
-  const st = makeStage(2), sim = new Sim(st), l = draw(pts(st.hint), st, sim.w.solids)!; sim.start(l, length(l)); let near = 0, far = 0, used = 0;
-  while (sim.phase === 'run') { sim.step(); if (sim.gauge >= 1 && !used) { used = sim.t; sim.yawn(); near = sim.fish.filter((f) => f.sleep > 0).length; } if (used && sim.t < used + 1.5) far = Math.max(far, sim.fish.filter((f) => f.sleep > 0 && f.gen > 0).length); }
-  console.log(`하품: ${used.toFixed(1)}초에 한 번, 바로 ${near}마리 + 옮아서 ${far}마리`); ok(near > 0, '하품이 듣지 않음');
+{ // 하품: 코앞의 녀석은 반드시, 나머지는 가까울수록 잘 잠들고, 친구에게 옮고, 버티는 녀석이 있고, 저마다 다른 때에 모두 깨어난다
+  let out = 0, slept = 0, caught = 0, held = 0, n = 0, missed = 0; const wakes: number[] = [];
+  for (const no of [2, 5, 11, 15, 20]) for (let d = 0; d < 6; d++) {
+    const st = makeStage(no), sim = new Sim(st), l = draw(pts(st.hint), st, sim.w.solids)!; sim.start(l, length(l)); let at = 0;
+    while (sim.phase === 'run' && !at) { sim.step(); if (sim.gauge >= 1 && sim.danger < 40) { for (let k = 0; k < d * 7; k++) sim.step(); if (sim.phase !== 'run') break; const near = sim.fish.filter((f) => Math.hypot(f.b.x - sim.hippo.x, f.b.y - sim.hippo.y) - f.b.r - sim.hippo.r < 5 && f.kind !== 'big'); sim.events.length = 0; sim.yawn(); at = sim.t; missed += near.filter((f) => f.sleep <= 0).length; } }
+    if (!at) continue; n++; const all = sim.fish.length, set = new Set(sim.fish.filter((f) => f.sleep > 0));
+    while (sim.phase === 'run' && sim.t < at + 4) { sim.step(); for (const f of sim.fish) if (f.sleep > 0) set.add(f); if (sim.t < at + 1.2) caught += sim.events.filter((e) => e.t === 'doze' && e.v > 0).length; for (const e of sim.events) if (e.t === 'wake') wakes.push(sim.t - at); held += sim.events.filter((e) => e.t === 'resist').length; sim.events.length = 0; }
+    out += all; slept += set.size; if (sim.phase === 'run') ok(!sim.fish.some((f) => f.sleep > 0 && sim.t > at + 4), '4초가 지나도 자는 녀석이 있음');
+  }
+  wakes.sort((a, b) => a - b); const q = (k: number) => wakes[Math.floor((wakes.length - 1) * k)];
+  console.log(`하품 ${n}번: 잠든 비율 ${Math.round(100 * slept / out)}%, 옮아서 ${(caught / n).toFixed(1)}마리, 버틴 횟수 ${(held / n).toFixed(1)}번, 깨는 때 ${q(0.05).toFixed(1)}~${q(0.95).toFixed(1)}초(가운데 ${q(0.5).toFixed(1)}초)`);
+  ok(slept / out > 0.4 && slept / out < 0.85, '잠드는 비율이 너무 높거나 낮음'); ok(caught > 0, '하품이 옮지 않음'); ok(held > 0, '버티는 녀석이 없음'); ok(!missed, '코앞의 녀석이 잠들지 않음'); ok(q(0.95) - q(0.05) > 0.8, '모두 한꺼번에 깨어남');
 }
 { // 협동 들어올리기: 그냥 두면 눈에 띄게 들리고, 하품이나 덧긋기로 떼어 내면 들지 못한다. 10단계까지는 나오지 않는다
   for (let i = 0; i < 10; i++) ok(!makeStage(i).crew, `${i + 1}단계에 협동이 나옴`);
   const dome: Pt[] = []; for (let k = 0; k <= 24; k++) { const a = Math.PI * (1 + k / 24); dome.push({ x: 200 + Math.cos(a) * 78, y: 633 + Math.sin(a) * 76 }); }
-  const go = (how: '' | 'yawn' | 'graft') => {
+  const go = (how: '' | 'yawn' | 'graft', late = 0.7) => {
     const st = makeStage(10), s = new Sim(st), l = draw(dome, st, s.w.solids)!; s.start(l, length(l)); let y0 = 0, up = 0, i = -1, did = false;
     while (s.phase === 'run' && !(up > 0 && !s.squad)) {
       s.step(); const q = s.squad;
-      if (q && !did && q.phase === 'gather' && q.t > 0.7) { did = true; if (how === 'yawn') { s.gauge = 1; s.yawn(); } if (how === 'graft') { const c = q.hooks.map((h) => ({ x: h.f.b.x, y: h.f.b.y })); s.graft(c, length(c)); } if (how) { for (let k = 0; k < 60; k++) s.step(); return s.events.some((e) => e.t === 'heave') ? 99 : 0; } }
+      if (q && !did && q.phase === 'gather' && q.t > late) { did = true; if (how === 'yawn') { s.gauge = 1; s.yawn(); } if (how === 'graft') { const c = q.hooks.map((h) => ({ x: h.f.b.x, y: h.f.b.y })); s.graft(c, length(c)); } if (how) { for (let k = 0; k < 60; k++) s.step(); return s.events.some((e) => e.t === 'heave') ? 99 : 0; } }
       if (q && q.phase === 'heave') { if (i < 0) { i = q.hooks[0].i; y0 = q.line.wp[i * 2 + 1]; } up = Math.max(up, y0 - q.line.wp[i * 2 + 1], 0.1); }
     }
     return up;
   };
-  const a = go(''), b = go('yawn'), c = go('graft'); console.log(`협동: 그냥 두면 ${a.toFixed(0)}칸 들림, 하품 ${b ? '못 막음' : '막음'}, 덧긋기 ${c ? '못 막음' : '막음'}`);
-  ok(a > 30, '협동으로 선이 들리지 않음'); ok(!b, '하품으로 못 막음'); ok(!c, '덧긋기로 못 막음');
+  const a = go(''), b = LATES.filter((v) => !go('yawn', v)).length / LATES.length, c = go('graft'); console.log(`협동: 그냥 두면 ${a.toFixed(0)}칸 들림, 하품은 열에 ${(b * 10).toFixed(0)}번 막음, 덧긋기 ${c ? '못 막음' : '막음'}`);
+  ok(a > 30, '협동으로 선이 들리지 않음'); ok(b >= 0.6, '하품으로 잘 막지 못함'); ok(!c, '덧긋기로 못 막음');
 }
 { // 같은 선이면 같은 결과
-  const run = () => { const st = makeStage(24), s = new Sim(st), l = draw(pts(st.hint), st, s.w.solids)!; s.start(l, length(l)); for (let k = 0; k < 5 / DT; k++) s.step(); return s.lines[0].x + s.lines[0].a + s.hippo.x; }; ok(run() === run(), '같은 입력인데 결과가 다름');
+  const run = () => { const st = makeStage(24), s = new Sim(st), l = draw(pts(st.hint), st, s.w.solids)!; s.start(l, length(l)); for (let k = 0; k < 7 / DT; k++) { s.step(); if (s.gauge >= 1) s.yawn(); } return s.lines[0].x + s.lines[0].a + s.hippo.x + s.fish.reduce((a, f) => a + f.b.x + f.sleep, 0); }; ok(run() === run(), '같은 입력인데 결과가 다름');
 }
 { // 숨은 방: 여는 조건, 값 매기기, 끝까지 진행, 하품
   const S = (n: number, b: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, b]));
@@ -74,7 +82,7 @@ for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 
 }
 { // 화면 흐름: 예전 기록으로 켜도 별이 그대로이고, 30단계를 깨고 "다음 단계"를 누르면 방에 들렀다가 31단계로 간다. 공개판에는 시험용 단추가 없다
   const grad = { addColorStop() {} }, ctx: any = new Proxy({}, { get: (_, k) => (k === 'measureText' ? () => ({ width: 40 }) : String(k).startsWith('create') ? () => grad : () => {}), set: () => true });
-  const boot = (save: Partial<Save>, test = false) => { const a = new App(ctx, { hippo: null as any, background: null as any }, { ...fresh(), ...save }, { sound: { play() {}, on: true, unlock() {} }, buzz() {}, make: () => ({ getContext: () => ctx }) as any, test }); a.resize(400, 800, 1); return a; };
+  const boot = (save: Partial<Save>, test = false) => { const a = new App(ctx, { hippo: null as any, background: null as any }, { ...fresh(), ...save }, { sound: { play() {}, on: true, music: true, unlock() {}, theme() {}, feel() {} }, buzz() {}, make: () => ({ getContext: () => ctx }) as any, test }); a.resize(400, 800, 1); return a; };
   const go = (a: App, sec: number) => { for (let i = 0; i < sec * 60; i++) { a.tick(1 / 60); if (i % 10 === 0) a.draw(); } a.draw(); };
   const press = (a: App, id: string) => { a.draw(); const b = (a as any).btns.find((q: any) => q.id === id); if (!b) return false; const x = (b.x + b.w / 2 + a.ox) * a.s, y = (b.y + b.h / 2) * a.s; a.pointer('down', x, y); a.tick(0.05); a.pointer('up', x, y); return true; };
   const stars: Record<string, number> = {}; for (let i = 1; i <= 29; i++) stars[i] = 1;
@@ -85,10 +93,11 @@ for (let c = 1; c < 5; c++) ok(ch[c] > ch[c - 1], `${c + 1}장이 ${c}장보다 
   if (a.sim.phase !== 'won') { a.save.stars[30] = 1; (a as any).next(); } else ok(press(a, 'next'), '다음 단계 단추가 없음');
   ok(a.screen === 'bonus' && a.bonus?.id === 1, `30단계 뒤에 방이 열리지 않음(${a.sim.phase}, ${a.screen})`);
   go(a, 38); ok(a.save.rooms[1] !== undefined && !!a.scene.wear?.pin && !a.scene.wear?.crown, '방 1의 기록과 장식이 남지 않음'); ok(press(a, 'go on') && a.screen === 'play' && a.no === 31, '방에서 31단계로 돌아오지 않음');
-  ok(Object.keys(a.save.stars).length === 30 && a.save.stars[7] === 1, '예전 별 기록이 바뀜');
+  ok(Object.keys(a.save.stars).length === 30 && a.save.stars[7] === 1, '예전 별 기록이 바뀜'); ok(a.save.music === true, '예전 기록에서 음악이 꺼져 있음');
   a.chapter = 2; a.screen = 'map'; ok(press(a, 'clam') && (a.screen as string) === 'bonus', '조개로 다시 들어가지 못함'); press(a, 'leave'); ok(a.screen === 'map' && a.chapter === 2, '방에서 나오지 못함');
   a.screen = 'title'; press(a, 'star'); ok((a.screen as string) === 'title', '별 방이 미리 열림'); for (let i = 1; i <= 20; i++) a.save.stars[i] = 7; ok(press(a, 'star') && a.bonus?.id === 2 && (a.screen as string) === 'bonus', '첫 화면의 별로 들어가지 못함'); go(a, 42); press(a, 'go on'); ok((a.screen as string) === 'title' && !!a.scene.wear?.crown, '별 방에서 첫 화면으로 돌아오지 못함');
   const b = boot({ stars: { ...a.save.stars, 30: 1 }, last: 31 }); press(b, 'go'); ok(b.screen === 'bonus', '이미 조건을 채운 사람에게 방이 열리지 않음');
-  const pub = boot({}), dev = boot({}, true); ok(!press(pub, 'test1') && !press(pub, 'test2'), '공개판에 시험용 단추가 보임'); ok(press(dev, 'test2') && dev.bonus?.id === 2 && !dev.save.seen.room2, '시험용 단추로 들어가지 못함');
+  { const l = boot({}, true); ok(press(l, 'listen') && press(l, 'th3') && press(l, 'st3') && press(l, 'fxyawn') && l.listen?.id === 'ruin', '소리 들어 보기가 안 열림'); l.key('Escape'); ok(l.screen === 'title', '소리 들어 보기에서 나오지 못함'); }
+  const pub = boot({}), dev = boot({}, true); ok(!press(pub, 'test1') && !press(pub, 'test2') && !press(pub, 'listen'), '공개판에 시험용 단추가 보임'); ok(press(dev, 'test2') && dev.bonus?.id === 2 && !dev.save.seen.room2, '시험용 단추로 들어가지 못함');
 }
 console.log(bad ? `문제 ${bad}건` : '모두 통과'); process.exit(bad ? 1 : 0);

@@ -9,15 +9,12 @@ import { drawCave, drawClam, drawCloud, drawFallStar, drawGem, drawLeafBoat, dra
 import { store } from '../save.ts';
 import type { App } from './app.ts';
 
-// 배경 가락: 새로 지은 짧은 되풀이(다섯 음)
-const N = (s: number) => 261.63 * 2 ** (s / 12);
-const TUNE: Record<RoomId, number[]> = { 1: [12, 7, 16, 14, 19, 16, 12, 7, 9, 4, 14, 12, 16, 19, 14, -1], 2: [7, -1, 12, 14, -1, 16, 14, -1, 9, -1, 12, 7, -1, 4, 7, -1] };
 const DOOR = 2.3; // 문이 열리는 시간
 
 export class BonusView {
   app: App; id: RoomId; room: Room; after: () => void;
   at = 0; endT = 0; first = false; record = false;
-  private raw: Pt[] = []; private line: Pt[] = []; private len = 0; private acc = 0; private slow = 1; private beat = 0; private n = 0; private told = 0; private pool = 0;
+  private raw: Pt[] = []; private line: Pt[] = []; private len = 0; private acc = 0; private slow = 1; private told = 0; private pool = 0;
   private was = new WeakMap<object, Pt>();
   constructor(app: App, id: RoomId, after: () => void) { this.app = app; this.id = id; this.after = after; this.room = makeRoom(id, 1 + Math.floor(app.t * 997) % 9999); app.scene.reset(); }
 
@@ -48,7 +45,7 @@ export class BonusView {
   private sync() {
     const S = this.app.host.sound, F = this.app.scene;
     for (const e of this.room.events) {
-      if (e.t !== 'doze' || e.v > 0) S.play(e.t, e.v);
+      S.play(e.t, e.v);
       if (e.t === 'thread') F.burst(e.x, e.y, 5, '#fff6c0', 80, 'dot');
       else if (e.t === 'string') { F.say(e.x, e.y - 26, e.s!, e.v >= 7 ? '#ffd84a' : '#fff'); if (e.v >= 5) this.app.host.buzz(20); }
       else if (e.t === 'same') F.say(e.x, e.y - 52, '같은 빛깔! 두 배', '#ffc1e0');
@@ -70,7 +67,6 @@ export class BonusView {
 
   tick(dt: number) {
     const before = this.at; this.at += dt; if (!before) this.app.host.sound.play('door');
-    if (this.at > 1.2 && !this.room.done) { this.beat -= dt; if (this.beat <= 0) { const q = TUNE[this.id][this.n++ % 16]; this.beat += this.id === 1 ? 0.23 : 0.3; if (q >= 0) this.app.host.sound.play('note', N(q)); } }
     this.app.scene.tick(dt);
     if (this.at < DOOR) return;
     if (this.room.done) { this.endT += dt; return; }
@@ -109,11 +105,11 @@ export class BonusView {
 
   private hud() {
     const a = this.app, c = a.c, r = this.room, y = 29, t = a.t;
-    a.icon('leave', 26, y, 'back', () => this.after()); a.icon('snd', 374, y, a.save.sound ? 'sound' : 'mute', a.toggleSound);
-    rr(c, 54, y - 19, 128, 38, 19); c.fillStyle = 'rgba(18,20,60,.85)'; c.fill();
-    if (r.id === 1) drawGem(c, 78, y, 9, 1, t); else star(c, 78, y, 11, true); txt(c, String(r.score), 128, y + 1, 25, '#ffd84a');
-    const left = Math.max(0, r.time - r.t), hot = left <= 5 && !r.done && r.t > 0; rr(c, 190, y - 19, 156, 38, 19); c.fillStyle = 'rgba(18,20,60,.85)'; c.fill();
-    rr(c, 202, y - 5, 92, 10, 5); c.fillStyle = 'rgba(255,255,255,.2)'; c.fill(); const f = left / r.time; if (f > 0.02) { rr(c, 202, y - 5, Math.max(10, 92 * f), 10, 5); c.fillStyle = hot ? '#ffb52e' : '#9fe6ff'; c.fill(); } txt(c, `${Math.ceil(left)}초`, 320, y + 1, 19, '#fff', { max: 42 });
+    a.icon('leave', 26, y, 'back', () => this.after()); a.soundIcons(374, y);
+    rr(c, 50, y - 19, 104, 38, 19); c.fillStyle = 'rgba(18,20,60,.85)'; c.fill();
+    if (r.id === 1) drawGem(c, 72, y, 9, 1, t); else star(c, 72, y, 11, true); txt(c, String(r.score), 116, y + 1, 25, '#ffd84a', { max: 62 });
+    const left = Math.max(0, r.time - r.t), hot = left <= 5 && !r.done && r.t > 0; rr(c, 160, y - 19, 146, 38, 19); c.fillStyle = 'rgba(18,20,60,.85)'; c.fill();
+    rr(c, 172, y - 5, 82, 10, 5); c.fillStyle = 'rgba(255,255,255,.2)'; c.fill(); const f = left / r.time; if (f > 0.02) { rr(c, 172, y - 5, Math.max(10, 82 * f), 10, 5); c.fillStyle = hot ? '#ffb52e' : '#9fe6ff'; c.fill(); } txt(c, `${Math.ceil(left)}초`, 280, y + 1, 19, '#fff', { max: 42 });
     const ink = r.ink / r.inkMax; rr(c, 40, 56, 334, 11, 6); c.fillStyle = 'rgba(18,20,60,.7)'; c.fill(); if (ink > 0.02) { rr(c, 42, 58, Math.max(8, 330 * ink), 7, 4); c.fillStyle = ink < 0.15 ? '#ff7a5c' : '#c3ec4e'; c.fill(); } a.pencil(24, 61);
     const bot = Math.min(a.vh, a.oy + 730), ty = bot - 27;
     if (r.done || this.at < DOOR) return;

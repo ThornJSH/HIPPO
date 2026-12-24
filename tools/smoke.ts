@@ -12,7 +12,7 @@ const L: Record<string, Function[]> = {}, on = (k: string, f: Function) => (L[k]
 const cv = createCanvas(10, 10); Object.assign(cv, { addEventListener: on, setPointerCapture() {} });
 const G = globalThis as any, store: Record<string, string> = {}; let raf: Function | null = null, now = 0;
 Object.assign(G, { window: G, innerWidth: 384, innerHeight: 760, devicePixelRatio: 2, addEventListener: on, requestAnimationFrame: (f: Function) => { raf = f; return 1; }, localStorage: { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; } },
-  document: { getElementById: (i: string) => i === 'game' ? cv : { textContent: '' }, createElement: () => createCanvas(8, 8), fonts: { load: async () => null }, querySelector: () => null, querySelectorAll: () => [] },
+  document: { hidden: false, addEventListener() {}, getElementById: (i: string) => i === 'game' ? cv : { textContent: '' }, createElement: () => createCanvas(8, 8), fonts: { load: async () => null }, querySelector: () => null, querySelectorAll: () => [] },
   Image: class { onload: any; set src(v: string) { loadImage(v).then((i: any) => { this.onload.call(i); Object.setPrototypeOf(this, null); }); } } });
 G.MutationObserver = class { observe() {} };
 // 그림은 진짜 이미지 객체로 바꿔 준다

@@ -5,8 +5,11 @@ import type { Body, Solid } from './physics.ts';
 import { HIPPO_R, LINE_R } from './stroke.ts';
 
 export const W = 400, H = 700, DT = 1 / 60;
-/** 하품이 처음 닿는 거리, 물고기끼리 옮는 거리, 옮는 횟수 */
-export const YAWN_R = 85, SPREAD_R = 62, SPREAD_GEN = 4;
+/** 하품이 처음 닿는 거리, 물고기끼리 옮는 거리 */
+export const YAWN_R = 85, SPREAD_R = 62;
+/** 하품의 세기. 코앞(6칸 안)은 반드시, 그 밖은 near에서 둘레 끝의 far까지 줄어드는 확률로 잠들고, 옮을 때마다 catchy의 다음 칸으로 약해진다(칸이 끝나면 더 옮지 않는다).
+ *  crew는 힘쓰느라 숨찬 조원에게 더하는 값, sleep·nap은 바로 잠든 녀석과 옮은 녀석이 자는 시간(초)의 범위 */
+export const YAWN = { near: 0.8, far: 0.15, catchy: [0.5, 0.35, 0.2], crew: 0.2, big: 0.6, sleep: [1.8, 3.4], nap: [1.2, 2.2], bigSleep: [1, 1.5], stir: 0.6, /** 한 번 쓴 뒤 게이지가 차는 빠르기 */ refill: 0.78 };
 /** 협동 들어올리기: 한 마리가 위로 당기는 힘, 들리는 빠르기 상한, 최소 인원, 모이는 시간, "영차" 한 번의 길이와 횟수 */
 export const LIFT = { force: 1800, speed: 100, min: 3, gather: 1.7, beat: 0.5, beats: 3 };
 export interface Squad { phase: 'gather' | 'heave'; t: number; line: Body; hooks: { i: number; side: number; f: Fish; on: boolean }[]; x: number; y: number; beat: number }
@@ -23,9 +26,10 @@ export const FISH: Record<FishKind, { r: number; mass: number; speed: number; ac
   big: { r: 25, mass: 9, speed: 105, acc: 480, rest: 0.3 },
 };
 
-export interface Fish { kind: FishKind; b: Body; born: number; ph: number; recoil: number; sleep: number; gen: number; spread: number; mode: 0 | 1 | 2; timer: number; dx: number; dy: number; face: number; /** 들어올리기 조원 */ crew: boolean; /** 들린 틈으로 뛰어드는 시간 */ rush: number }
+export interface Fish { kind: FishKind; b: Body; born: number; ph: number; recoil: number; sleep: number; gen: number; spread: number; mode: 0 | 1 | 2; timer: number; dx: number; dy: number; face: number; /** 들어올리기 조원 */ crew: boolean; /** 들린 틈으로 뛰어드는 시간 */ rush: number;
+  /** 버티거나 막 깨어나 눈을 부릅뜬 시간 */ perk?: number; /** 마지막으로 버틴 하품의 번호 */ held?: number }
 export type Ev =
-  | { t: 'spawn' | 'hit' | 'thud' | 'rock' | 'charge' | 'puff' | 'crumble' | 'yawn' | 'doze' | 'graft' | 'gather' | 'heave' | 'scatter'; x: number; y: number; v: number }
+  | { t: 'spawn' | 'hit' | 'thud' | 'rock' | 'charge' | 'puff' | 'crumble' | 'yawn' | 'doze' | 'wake' | 'resist' | 'graft' | 'gather' | 'heave' | 'scatter'; x: number; y: number; v: number }
   | { t: 'win' } | { t: 'lose'; why: Why; x: number; y: number };
 export type Why = 'fish' | 'fall' | 'urchin' | 'jelly' | 'rock';
 
@@ -55,6 +59,9 @@ export class Sim {
   /** 가장 가까운 물고기와의 거리(하마 표정용) */
   danger = 999;
   private rnd: () => number;
+  /** 하품 주사위. 하품한 때로 씨앗을 정해서, 같은 때 하품하면 늘 같고 다른 때면 달라진다 */
+  private luck: () => number = () => 0;
+  private yawns = 0;
   private queue: { at: number; kind: FishKind; x: number; y: number }[] = [];
   private rocks: Rock[];
   private fieldA = new Int16Array(COLS * ROWS);
@@ -144,18 +151,29 @@ export class Sim {
     this.events.push({ t: 'graft', x: joined.length ? pts[0].x : e.x, y: joined.length ? pts[0].y : e.y, v: joined.length });
   }
 
-  /** 하마의 하품: 둘레 물고기가 잠들고, 하품은 물고기끼리 옮는다. */
+  /** 하마의 하품: 둘레 물고기가 가까울수록 잘 잠들고, 하품은 물고기끼리 옮으며 약해진다. 친구 하품까지 버틴 녀석은 이번에는 다시 졸지 않는다. */
   yawn(): boolean {
     if (this.phase !== 'run' || !this.st.yawn || this.gauge < 1) return false;
-    this.gauge = 0; this.yawning = 0.9;
-    for (const f of this.fish) if (Math.hypot(f.b.x - this.hippo.x, f.b.y - this.hippo.y) < YAWN_R + f.b.r) this.doze(f, 0);
+    this.gauge = 0; this.yawning = 0.9; this.yawns++; this.luck = rng(this.st.no * 104729 + this.frame * 7919 + this.yawns);
+    for (const f of this.fish) {
+      const gap = Math.hypot(f.b.x - this.hippo.x, f.b.y - this.hippo.y) - f.b.r - HIPPO_R, far = YAWN_R - HIPPO_R;
+      if (gap < far) this.lull(f, 0, gap < 6 ? 9 : YAWN.near + (YAWN.far - YAWN.near) * (gap - 6) / (far - 6));
+    }
     this.events.push({ t: 'yawn', x: this.hippo.x, y: this.hippo.y, v: 1 });
     return true;
   }
+  /** 주사위를 굴려 재우거나, 버티게 한다 */
+  private lull(f: Fish, gen: number, p: number) {
+    if (f.sleep > 0 || f.held === this.yawns) return;
+    if (f.crew) p += YAWN.crew; if (f.kind === 'big') p *= YAWN.big;
+    if (this.luck() < p) { this.doze(f, gen); return; }
+    f.perk = 0.8; if (gen) f.held = this.yawns; // 하마의 하품을 버텨도 옆 친구의 하품에는 한 번 더 흔들린다
+    this.events.push({ t: 'resist', x: f.b.x, y: f.b.y, v: gen });
+  }
   private doze(f: Fish, gen: number) {
-    if (f.sleep > 0) return;
-    f.crew = false; f.rush = 0;
-    f.sleep = f.kind === 'big' ? 1.8 : 4; f.gen = gen; f.spread = 0.28; f.mode = 0; f.timer = 1.2;
+    f.crew = false; f.rush = 0; f.perk = 0;
+    const [a, b] = f.kind === 'big' ? YAWN.bigSleep : gen ? YAWN.nap : YAWN.sleep; // 저마다 다른 때에 깬다
+    f.sleep = a + (b - a) * this.luck(); f.gen = gen; f.spread = 0.28; f.mode = 0; f.timer = 1.2;
     const dx = f.b.x - this.hippo.x, dy = f.b.y - this.hippo.y, d = Math.hypot(dx, dy) || 1, v = f.kind === 'big' ? 90 : 190; // 스르르 밀려난다
     f.b.vx = dx / d * v; f.b.vy = dy / d * v;
     this.events.push({ t: 'doze', x: f.b.x, y: f.b.y, v: gen });
@@ -245,13 +263,14 @@ export class Sim {
 
   private swim(f: Fish) {
     const d = FISH[f.kind], b = f.b, sp = this.st.speed;
-    f.recoil -= DT; f.timer -= DT;
+    f.recoil -= DT; f.timer -= DT; if (f.perk) f.perk = Math.max(0, f.perk - DT);
     if (f.sleep > 0) {
       f.sleep -= DT; f.spread -= DT;
-      if (f.spread <= 0 && f.gen < SPREAD_GEN) {
-        f.spread = 9;
-        for (const o of this.fish) if (o.sleep <= 0 && Math.hypot(o.b.x - b.x, o.b.y - b.y) < SPREAD_R + o.b.r) this.doze(o, f.gen + 1);
+      if (f.spread <= 0 && f.gen < YAWN.catchy.length) {
+        const p = YAWN.catchy[f.gen]; f.spread = 99;
+        for (const o of this.fish) if (o.sleep <= 0 && Math.hypot(o.b.x - b.x, o.b.y - b.y) < SPREAD_R + o.b.r) this.lull(o, f.gen + 1, p);
       }
+      if (f.sleep <= 0) { f.perk = 0.55; f.recoil = 0.3; this.events.push({ t: 'wake', x: b.x, y: b.y, v: f.kind === 'big' ? 2 : 1 }); }
       b.vx *= 0.965; b.vy += (-22 - b.vy) * 0.035;
       if (f.kind === 'puff') b.r += (11 - b.r) * 0.12;
       return;
@@ -419,7 +438,7 @@ export class Sim {
       if (d < 0.6) return this.lose('fish', f.b.x, f.b.y);
     }
     this.danger = near;
-    if (this.st.yawn && this.gauge < 1) this.gauge = Math.min(1, this.gauge + DT * (near < 45 ? 0.34 : near < 110 ? 0.2 : 0.07));
+    if (this.st.yawn && this.gauge < 1) this.gauge = Math.min(1, this.gauge + DT * (near < 45 ? 0.34 : near < 110 ? 0.2 : 0.07) * (this.yawns ? YAWN.refill : 1));
     this.yawning -= DT;
     for (const b of this.w.bodies) if (b.tag === 'rock' && Math.hypot(b.x - h.x, b.y - h.y) - b.r - h.r < 0.6) return this.lose('rock', b.x, b.y);
     for (const s of S) if ((s.tag === 'urchin' || s.tag === 'jelly') && Math.hypot(s.x - h.x, s.y - h.y) - s.hw - h.r < 0.6) return this.lose(s.tag, s.x, s.y);

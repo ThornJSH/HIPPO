@@ -15,7 +15,7 @@ export const W = +(process.env.SW || 360), H = +(process.env.SH || 740), D = +(p
 export async function boot(w = W, h = H, d = D) {
   const cv = createCanvas(w * d, h * d), sounds: string[] = [];
   const img = { hippo: await loadImage(root + 'public/assets/hippo.png'), background: await loadImage(root + 'public/assets/background.png') };
-  const app = new App(cv.getContext('2d'), img, fresh(), { sound: { play: (k: string) => { sounds.push(k); }, on: true, unlock() {} }, buzz() {}, make: (a, b) => createCanvas(Math.max(1, a), Math.max(1, b)), test: true });
+  const app = new App(cv.getContext('2d'), img, fresh(), { sound: { play: (k: string) => { sounds.push(k); }, on: true, music: true, unlock() {}, theme() {}, feel() {} }, buzz() {}, make: (a, b) => createCanvas(Math.max(1, a), Math.max(1, b)), test: true });
   app.resize(w, h, d);
   const run = (s: number) => { for (let i = 0; i < s * 60; i++) { app.tick(1 / 60); app.draw(); } };
   const px = (x: number, y: number) => [(x + app.ox) * app.s, (y + app.oy) * app.s] as const;
@@ -41,6 +41,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     graft: async () => { const g = await boot(); g.app.play(20); g.run(2); const h = g.app.st.hint; g.drag(h.slice(0, Math.floor(h.length * 0.4) * 2)); g.run(1.3); const w = g.app.sim.lines[0].wp, e = w.slice(-2); g.drag([e[0], e[1], e[0] + 9, e[1] + 12, e[0] + 16, e[1] + 26, e[0] + 20, e[1] + 42, e[0] + 22, e[1] + 60], true, 0.6); return g; },
     // 들어올리기: LIFTNO 단계에서 모이는 순간과 드는 순간(AFTER초 뒤)
     lift: async () => { const g = await boot(); g.app.play(+(process.env.LIFTNO || 11)); g.run(2); const h = g.app.st.hippo, d: number[] = []; for (let k = 0; k <= 24; k++) { const a = Math.PI * (1 + k / 24); d.push(h.x + Math.cos(a) * 78, h.y + 22 + Math.sin(a) * 76); } g.drag(d); for (let i = 0; i < 900 && !g.app.sim.squad && g.app.sim.phase === 'run'; i++) g.run(1 / 60); g.run(+(process.env.AFTER || 1)); if (process.env.SHAKE && g.app.sim.squad) { g.drag(g.app.sim.squad.hooks.flatMap((q: any) => [q.f.b.x, q.f.b.y]), false, 0.3); console.log('떼어 낸 뒤 조:', g.app.sim.squad?.hooks.filter((q: any) => q.f.crew).length ?? 0); g.run(0.3); } return g; },
+    listen: async () => { const g = await boot(); g.run(0.3); g.tap(80, 30); g.run(0.3); return g; },
     yawn: async () => { const g = await boot(); g.app.play(30); g.run(2); g.drag(g.app.st.hint); for (let i = 0; i < 600 && g.app.sim.gauge < 1 && g.app.sim.phase === 'run'; i++) g.run(1 / 60); g.tap(200, 300); g.run(+(process.env.AFTER || 0.55)); return g; },
     // 숨은 방: 조개와 별(잠김/열림), 방 1·2의 놀이 장면(AFTER초 뒤), 결과
     clam: async () => { const g = await boot(); if (process.env.OPEN) for (let i = 1; i <= 30; i++) g.app.save.stars[i] = i <= 20 ? 7 : 1; else for (let i = 1; i <= 22; i++) g.app.save.stars[i] = 3; g.app.save.last = 23; g.app.chapter = 2; g.app.screen = 'map'; g.run(0.4); if (process.env.TAP) g.tap(350, 166); g.run(0.3); return g; },

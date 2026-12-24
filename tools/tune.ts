@@ -10,7 +10,7 @@ import type { Pt, Stage, Tuned } from '../src/game/types.ts';
 import { makeStage, STAGE_COUNT } from '../src/game/stages.ts';
 import { Sim, rng } from '../src/game/sim.ts';
 import { length } from '../src/game/stroke.ts';
-import { draw, mutate, play, randomShape, trace } from './strokes.ts';
+import { draw, mutate, play, randomShape, steady, trace } from './strokes.ts';
 import type { Rnd, Shape, Skill } from './strokes.ts';
 
 const OUT = fileURLToPath(new URL('../src/game/tuned.json', import.meta.url));
@@ -49,13 +49,16 @@ function tuneOne(no: number): Tuned & { got: number; want: number; d: number } {
   const i = no - 1, want = target(no), skill: Skill = makeStage(i).crew ? { yawn: true } : {};
   let use: Skill = {};
   const top = Math.min(1, makeStage(no - 1).crew ? 0.5 + 0.025 * no : 0.3 + 0.022 * no); // 앞 단계는 정신없지 않게
-  let lo = 0, hi = top, d = top / 2, best = { d: top / 2, got: 0, e: 9 };
-  for (let it = 0; it < 6; it++) {
-    const got = attempts(makeStage(i, params(d)), 14, no * 10 + it, skill), e = Math.abs(Math.log(got / want));
+  // 세기가 0보다 작으면 물고기는 더 적고 느리고 잉크는 더 넉넉하다(지형이 어려운 단계용)
+  let lo = skill.yawn ? -0.45 : 0, hi = top, d = (lo + top) / 2, best = { d: top / 2, got: 0, e: 9 };
+  for (let it = 0; it < 7; it++) {
+    const got = attempts(makeStage(i, params(d)), 20, no * 10 + it, skill), e = Math.abs(Math.log(got / want));
     if (e < best.e) best = { d, got, e };
     if (got < want) lo = d; else hi = d;
     d = (lo + hi) / 2;
   }
+  // 세기와 시도 수가 나란하지 않은 단계는 고르게 짚어 보고 가장 가까운 곳을 쓴다
+  if (best.e > 0.35) for (let k = 0; k < 6; k++) { const v = (skill.yawn ? -0.45 : 0) + (k + 0.5) / 6 * (top + (skill.yawn ? 0.45 : 0)), got = attempts(makeStage(i, params(v)), 20, no * 10 + 50 + k, skill), e = Math.abs(Math.log(got / want)); if (e < best.e) best = { d: v, got, e }; }
   const P = params(best.d);
   let st = makeStage(i, { ...P, pearl: { x: -99, y: -99 } });
   const solids = new Sim(st).w.solids, r = rng(no * 31);
@@ -72,17 +75,20 @@ function tuneOne(no: number): Tuned & { got: number; want: number; d: number } {
     }
     const robust = (s: Shape) => {
       let ok = 0;
-      for (let k = 0; k < 8; k++) { const l = draw(trace({ ...s, cx: s.cx + (r() - 0.5) * 9, cy: s.cy + (r() - 0.5) * 9, rx: s.rx * (0.97 + r() * 0.06), ry: s.ry * (0.97 + r() * 0.06) }), st, solids); if (l && play(st, l, use).win) ok++; }
+      for (let k = 0; k < 8; k++) { const l = draw(trace({ ...s, cx: s.cx + (r() - 0.5) * 9, cy: s.cy + (r() - 0.5) * 9, rx: s.rx * (0.97 + r() * 0.06), ry: s.ry * (0.97 + r() * 0.06) }), st, solids); if (l && play(st, l, use.yawn ? { yawn: true, late: 0.1 + 0.6 * r() } : use).win) ok++; }
       return ok / 8;
     };
-    const cand = wins.slice().sort((a, b) => a.len - b.len).slice(0, 24);
+    const cand = wins.slice().sort((a, b) => a.len - b.len).slice(0, use.yawn ? 40 : 24);
     for (const w of cand) w.rb = robust(w.s);
     cand.sort((a, b) => (b.rb - b.len / 1500) - (a.rb - a.len / 1500));
-    const h = cand.map((v) => ({ ...v, thin: thin(v.l) })).find((v) => { const l = draw(v.thin, st, solids); return l && play(st, l, use).win && (v.l = l); });
-    return { wins, h };
+    const h = cand.map((v) => ({ ...v, thin: thin(v.l) }));
+    // 하품까지 써야 하는 힌트는 누르는 때가 달라도 가장 잘 버티는 선으로 고른다
+    const good = h.filter((v) => { const l = draw(v.thin, st, solids); return l && play(st, l, use).win && (v.l = l); });
+    if (use.yawn) { for (const v of good) v.rb = steady(st, v.l); good.sort((a, b) => (b.rb - b.len / 3000) - (a.rb - a.len / 3000)); }
+    return { wins, h: good[0] };
   };
   let found = search({});
-  if (skill.yawn && (!found.h || found.h.rb < 0.6)) { const alt = search(skill); if (alt.h && alt.h.rb > (found.h?.rb ?? -1)) { found = alt; use = skill; } }
+  if (skill.yawn && (!found.h || found.h.rb < 0.5)) { const alt = search(skill); if (alt.h && alt.h.rb > (found.h?.rb ?? -1)) { found = alt; use = skill; } }
   const { wins, h } = found;
   let pearl = { x: -99, y: -99 }, par = P.ink;
   if (h) {

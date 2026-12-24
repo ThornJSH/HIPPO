@@ -1,6 +1,6 @@
 // 화면 흐름(첫 화면, 단계 고르기, 놀이)과 손가락 입력. DOM을 직접 만지지 않아 도구에서도 돌려 볼 수 있다.
 import { CHAPTERS, makeStage, STAGE_COUNT } from '../game/stages.ts';
-import { DT, Sim } from '../game/sim.ts';
+import { DT, Sim, YAWN } from '../game/sim.ts';
 import type { Fish } from '../game/sim.ts';
 import { blockedAt, extend, length, MIN_LEN, smooth } from '../game/stroke.ts';
 import type { FishKind, Pt, Stage } from '../game/types.ts';
@@ -9,15 +9,19 @@ import type { Ctx, Images } from '../render/art.ts';
 import { Scene } from '../render/scene.ts';
 import { count, store } from '../save.ts';
 import type { Save } from '../save.ts';
-import type { Sound } from '../audio.ts';
+import { CALM } from '../audio.ts';
+import type { Mood, Sound } from '../audio.ts';
+import { CHAPTER_THEME } from '../sound/music.ts';
+import type { ThemeId } from '../sound/music.ts';
+import { ListenView } from './listen.ts';
 import { roomOpen } from '../game/bonus.ts';
 import type { RoomId } from '../game/bonus.ts';
 import { drawClam, twinkle } from '../render/bonus.ts';
 import { BonusView } from './bonus.ts';
 
-type Screen = 'title' | 'map' | 'play' | 'bonus';
+type Screen = 'title' | 'map' | 'play' | 'bonus' | 'listen';
 interface Btn { x: number; y: number; w: number; h: number; id: string; fn: () => void }
-export interface Host { sound: Pick<Sound, 'play' | 'on' | 'unlock'>; buzz: (ms: number | number[]) => void; make: (w: number, h: number) => HTMLCanvasElement; test?: boolean }
+export interface Host { sound: Pick<Sound, 'play' | 'on' | 'music' | 'unlock' | 'theme' | 'feel'>; buzz: (ms: number | number[]) => void; make: (w: number, h: number) => HTMLCanvasElement; test?: boolean }
 
 const WHY = {
   fish: ['앗, 물렸어요!', '빈틈으로 피라니아가 들어왔어요'], fall: ['풍덩!', '하마가 아래로 떨어졌어요'], urchin: ['따끔!', '하마가 성게에 닿았어요'],
@@ -45,12 +49,14 @@ export class App {
   private intro = 0; private winT = 0; private loseT = 0; private hint = false; private slow = 1;
   private bits = 0; private wasFull = false; private deny = 0; private lastTick = 0; private starSnd = 0;
   /** 숨은 방 */ bonus: BonusView | null = null;
+  /** 소리 들어 보기(시험판에만) */ listen: ListenView | null = null;
+  private fear = 0; private scared = false; private snoreAt = 0;
   /** 잠긴 조개나 별을 눌렀을 때 잠깐 뜨는 말 */ private toast: { s: string; x: number; y: number; at: number } | null = null;
   private swim: { f: Fish; y: number; v: number }[] = [];
 
   constructor(c: Ctx, img: Images, save: Save, host: Host) {
     this.c = c; this.img = img; this.save = save; this.host = host; this.scene = new Scene(img, host.make);
-    host.sound.on = save.sound;
+    host.sound.on = save.sound; host.sound.music = save.music;
     const ks: FishKind[] = ['red', 'mini', 'dash', 'smart', 'puff', 'red', 'mini'];
     this.swim = ks.map((kind, i) => ({ y: 0.1 + i * 0.13, v: (i % 2 ? -1 : 1) * (34 + i * 7), f: { kind, b: { x: (i * 131) % 440, y: 0, vx: i % 2 ? -60 : 60, vy: 0 } as any, born: 0, ph: i * 1.7, recoil: 0, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0, dx: 1, dy: 0, face: 1, crew: false, rush: 0 } }));
     this.chapter = Math.floor((Math.min(save.last, STAGE_COUNT) - 1) / 10);
@@ -71,7 +77,7 @@ export class App {
   private load(no: number) {
     this.no = no; this.st = makeStage(no - 1); this.sim = new Sim(this.st); this.scene.reset(); this.scene.remember(this.sim);
     this.raw = []; this.line = []; this.lineLen = 0; this.bad = false; this.acc = 0; this.pearl = 0; this.gotPearl = false;
-    this.winT = this.loseT = 0; this.hint = false; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
+    this.fear = 0; this.scared = false; this.snoreAt = 1.2; this.winT = this.loseT = 0; this.hint = false; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
   }
   play(no: number) { this.load(no); this.intro = 0; this.screen = 'play'; this.hint = no === 1 && !this.save.stars[1]; /* 처음이면 따라 긋게 */ this.save.last = no; store(this.save); }
   // ───── 숨은 방: 조건을 채우면 다음 단계로 가는 길에 한 번 저절로 열리고, 그 뒤로는 3장의 조개와 첫 화면의 별로 들어간다
@@ -107,7 +113,7 @@ export class App {
     this.host.sound.unlock(); // 휴대폰은 손을 뗄 때 소리가 풀린다
     if (this.screen === 'bonus' && !d.btn) { this.bonus!.release(type === 'up' && !d.moved && this.t - d.at < 0.35); return; }
     if (type === 'cancel') { this.commit(); return; }
-    if (d.btn) { const q = d.btn; if (u.x >= q.x - 12 && u.x <= q.x + q.w + 12 && u.y >= q.y - 12 && u.y <= q.y + q.h + 12) { this.host.sound.play('tap'); q.fn(); } return; }
+    if (d.btn) { const q = d.btn; if (u.x >= q.x - 12 && u.x <= q.x + q.w + 12 && u.y >= q.y - 12 && u.y <= q.y + q.h + 12) { if (!q.id.startsWith('fx')) this.host.sound.play('tap'); q.fn(); } return; }
     if (this.screen === 'map') { const dx = (px - d.x) / this.s; if (Math.abs(dx) > 50) this.page(dx < 0 ? 1 : -1); return; }
     if (this.screen !== 'play') return;
     if (this.sim.phase === 'run' && !d.moved && this.t - d.at < 0.35) { this.raw = []; this.line = []; this.lineLen = 0; this.yawn(); return; }
@@ -149,6 +155,7 @@ export class App {
     if (!this.gotPearl && this.onPearl(l)) { this.gotPearl = true; this.pearl = 0.01; this.host.sound.play('pearl'); this.scene.say(this.st.pearl.x, this.st.pearl.y - 20, '진주!', '#ffe3f4'); }
   }
   key(k: string) {
+    if (this.screen === 'listen') { if (k === 'Escape') this.screen = 'title'; return; }
     if (this.screen === 'bonus') { if (k === ' ') this.bonus!.yawn(); if (k === 'Escape') this.bonus!.after(); if (k === 'Enter' && this.bonus!.endT > 1.4) this.bonus!.after(); return; }
     if (this.screen === 'play') {
       if (k === 'r' || k === 'R') this.retry();
@@ -162,7 +169,7 @@ export class App {
 
   // ───────── 시간
   tick(dtReal: number) {
-    const dt = Math.min(0.05, dtReal); this.t += dt; this.deny -= dt;
+    const dt = Math.min(0.05, dtReal); this.t += dt; this.deny -= dt; this.score(dt);
     if (this.screen === 'bonus') { this.bonus!.tick(dt); return; }
     if (this.screen !== 'play') return;
     const sim = this.sim; this.intro += dt;
@@ -192,12 +199,25 @@ export class App {
     }
     this.scene.tick(dt * Math.max(0.3, this.slow));
   }
+  /** 지금 화면과 상황에 맞는 배경음악 */
+  private score(dt: number) {
+    const S = this.host.sound, sim = this.sim, m: Mood = { ...CALM }; let id: ThemeId = 'title';
+    if (this.screen === 'listen') { this.listen!.score(); return; }
+    if (this.screen === 'bonus') { const b = this.bonus!; id = b.id === 1 ? 'gems' : 'stars'; m.hush = b.room.done; m.sleepy = b.room.yawning > 0.1; m.lost = b.at < 1.1; } // 문이 열릴 때는 문소리만
+    else if (this.screen === 'play') {
+      id = CHAPTER_THEME[this.st.chapter]; const run = sim.phase === 'run', hot = !run ? 0 : sim.left <= 3 || sim.danger < 16 ? 1 : sim.danger < 34 ? 0.55 : 0;
+      this.fear += (hot - this.fear) * Math.min(1, dt * (hot > this.fear ? 4 : 1.6)); // 깜빡거리지 않게 천천히 따라간다
+      m.run = run; m.danger = this.fear; m.crew = run && !!sim.squad; m.slow = this.grafting; m.sleepy = run && sim.yawning > 0.1; m.hush = sim.phase === 'won'; m.lost = sim.phase === 'lost';
+      if (run && sim.danger < 9 && !this.scared) { this.scared = true; S.play('eek'); } else if (sim.danger > 40) this.scared = false;
+      if (run && sim.t > this.snoreAt && sim.fish.filter((f) => f.sleep > YAWN.stir).length >= 3) { this.snoreAt = sim.t + 1.1; S.play('snore'); }
+    }
+    S.theme(id); S.feel(m);
+  }
   private noise() {
     const S = this.host.sound;
     for (const e of this.sim.events) {
       if (e.t === 'win') { S.play('win'); this.host.buzz([20, 40, 20]); }
       else if (e.t === 'lose') { S.play('pop'); this.host.buzz(120); }
-      else if (e.t === 'doze' && e.v === 0) continue;
       else S.play(e.t, e.v);
     }
   }
@@ -215,10 +235,11 @@ export class App {
     const W = this.sw / this.s, ch = this.screen === 'play' ? this.st.chapter : this.screen === 'map' ? this.chapter : this.screen === 'bonus' ? 4 + this.bonus!.id : 0;
     this.scene.background(c, W, this.vh, ch, this.t);
     c.translate(this.ox, 0);
-    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else if (this.screen === 'bonus') this.bonus!.draw(W); else this.stage(W);
+    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else if (this.screen === 'bonus') this.bonus!.draw(W); else if (this.screen === 'listen') this.listen!.draw(); else this.stage(W);
     const q = this.toast; if (q && this.screen !== 'play') { const u = this.t - q.at; if (u > 1.6) this.toast = null; else txt(c, q.s, q.x, q.y - Math.min(8, u * 40), 17, '#fff', { stroke: INK, sw: 6, alpha: Math.min(1, (1.6 - u) * 3) }); }
   }
 
+  addBtn(id: string, x: number, y: number, w: number, h: number, fn: () => void) { this.btns.push({ id, x, y, w, h, fn }); }
   pill(x: number, y: number, w: number, h: number, col: string, r = 99) { const c = this.c; rr(c, x, y, w, h, r); c.fillStyle = col; c.fill(); }
   /** 도톰한 단추 */
   button(id: string, x: number, y: number, w: number, h: number, label: string, col: [string, string], fn: () => void, size = 22) {
@@ -237,9 +258,13 @@ export class App {
     else if (kind === 'redo') { c.arc(0, 0, 7.5, -0.6, 4.3); c.stroke(); c.beginPath(); c.moveTo(2.4, -7.6); c.lineTo(7.2, -4.4); c.lineTo(7.8, -10); c.closePath(); c.fillStyle = INK; c.fill(); }
     else if (kind === 'sound' || kind === 'mute') { c.moveTo(-8, -3); c.lineTo(-4, -3); c.lineTo(1, -7.5); c.lineTo(1, 7.5); c.lineTo(-4, 3); c.lineTo(-8, 3); c.closePath(); c.fillStyle = INK; c.fill(); c.beginPath(); if (kind === 'sound') { c.arc(1.5, 0, 5, -0.8, 0.8); c.moveTo(8.2, -5.6); c.arc(1.5, 0, 9, -0.7, 0.7); } else { c.moveTo(5, -4); c.lineTo(11, 4); c.moveTo(11, -4); c.lineTo(5, 4); } c.lineWidth = 2.3; c.stroke(); }
     else if (kind === 'bulb') { c.arc(0, -2.5, 6.5, 2.4, 0.74); c.lineTo(2.8, 5); c.lineTo(-2.8, 5); c.closePath(); c.fillStyle = '#ffd84a'; c.fill(); c.lineWidth = 2.3; c.stroke(); c.beginPath(); c.moveTo(-2.4, 8.4); c.lineTo(2.4, 8.4); c.stroke(); }
+    else if (kind === 'note' || kind === 'nonote') { c.fillStyle = INK; for (const [a, b] of [[-4.5, 6], [5, 4]]) { c.beginPath(); c.ellipse(a, b, 3.4, 2.6, -0.4, 0, 7); c.fill(); } c.lineWidth = 2.2; c.beginPath(); c.moveTo(-1.6, 5.4); c.lineTo(-1.6, -6.5); c.lineTo(7.9, -8.5); c.lineTo(7.9, 3.4); c.stroke(); c.lineWidth = 3.4; c.beginPath(); c.moveTo(-1.6, -5.2); c.lineTo(7.9, -7.2); c.stroke(); if (kind === 'nonote') { c.lineWidth = 5.4; c.strokeStyle = '#fff'; c.beginPath(); c.moveTo(-9, -8); c.lineTo(9, 9); c.stroke(); c.lineWidth = 2.6; c.strokeStyle = '#d8392c'; c.stroke(); } }
     c.restore(); this.btns.push({ id, x: x - r - 4, y: y - r - 4, w: r * 2 + 8, h: r * 2 + 8, fn });
   }
-  toggleSound = () => { this.save.sound = !this.save.sound; this.host.sound.on = this.save.sound; store(this.save); };
+  toggleSound = () => { this.save.sound = !this.save.sound; this.host.sound.on = this.save.sound; if (this.save.sound) this.host.sound.unlock(); store(this.save); };
+  toggleMusic = () => { this.save.music = !this.save.music; this.host.sound.music = this.save.music; store(this.save); };
+  /** 스피커(모든 소리)와 음표(배경음악만) 단추. x는 스피커 자리 */
+  soundIcons(x: number, y: number) { this.icon('snd', x, y, this.save.sound ? 'sound' : 'mute', this.toggleSound, 17); this.icon('music', x - 42, y, this.save.sound && this.save.music ? 'note' : 'nonote', () => { if (!this.save.sound) { this.toggleSound(); if (this.save.music) return; } this.toggleMusic(); }, 17); }
 
   private title() {
     const c = this.c, h = this.vh, t = this.t, top = h * 0.13;
@@ -252,7 +277,8 @@ export class App {
     this.button('map', 70, y + 78, 260, 50, '단계 고르기', ['#2fb5d8', '#12708f'], () => { this.screen = 'map'; }, 22);
     this.gateStar(152, y + 160, 12); txt(c, `${this.total} / ${STAGE_COUNT * 3}`, 176, y + 161, 20, '#fff', { align: 'left', stroke: INK, sw: 5 });
     if (this.host.test) ([1, 2] as RoomId[]).forEach((id) => { const X = id === 1 ? 14 : 204, Y = Math.min(h - 38, y + 186); this.pill(X, Y, 182, 30, 'rgba(18,48,60,.72)'); txt(c, `숨은 방 ${id} 들어가기 (시험용)`, X + 91, Y + 16, 14, '#fff', { max: 168 }); this.btns.push({ id: 'test' + id, x: X, y: Y - 5, w: 182, h: 40, fn: () => this.enter(id, () => { this.screen = 'title'; }) }); });
-    this.icon('snd', 372, 30, this.save.sound ? 'sound' : 'mute', this.toggleSound);
+    if (this.host.test) { this.pill(14, 15, 150, 30, 'rgba(18,48,60,.72)'); txt(c, '소리 들어 보기 (시험용)', 89, 31, 14, '#fff', { max: 138 }); this.btns.push({ id: 'listen', x: 14, y: 10, w: 150, h: 40, fn: () => { this.listen = new ListenView(this); this.screen = 'listen'; } }); }
+    this.soundIcons(372, 30);
   }
 
   /** 별 개수 옆의 별: 별 셋을 충분히 모으면 깨어나 숨은 방으로 데려간다 */
@@ -333,16 +359,16 @@ export class App {
     const c = this.c, sim = this.sim, st = this.st, t = this.t, y = 29;
     this.icon('menu', 26, y, 'back', () => { this.chapter = st.chapter; this.screen = 'map'; });
     this.icon('redo', 374, y, 'redo', () => this.retry());
-    this.icon('snd', 330, y, this.save.sound ? 'sound' : 'mute', this.toggleSound);
+    this.soundIcons(332, y);
     // 단계
-    rr(c, 54, y - 19, 128, 38, 19); c.fillStyle = 'rgba(18,48,60,.82)'; c.fill();
-    c.font = `25px ${FONT}`; const big = `${this.no}단계`, w = c.measureText(big).width, x0 = 118 - (w + 34) / 2;
-    txt(c, big, x0, y + 1, 25, '#ffd84a', { align: 'left' }); txt(c, `/ ${STAGE_COUNT}`, x0 + w + 5, y + 4, 15, 'rgba(255,255,255,.8)', { align: 'left' });
+    rr(c, 50, y - 19, 116, 38, 19); c.fillStyle = 'rgba(18,48,60,.82)'; c.fill();
+    c.font = `23px ${FONT}`; const big = `${this.no}단계`, w = c.measureText(big).width, x0 = 108 - (w + 32) / 2;
+    txt(c, big, x0, y + 1, 23, '#ffd84a', { align: 'left' }); txt(c, `/ ${STAGE_COUNT}`, x0 + w + 4, y + 3, 14, 'rgba(255,255,255,.8)', { align: 'left' });
     // 남은 시간
     const run = sim.phase !== 'ready', left = run ? sim.left : st.time, hot = run && left <= 3 && sim.phase === 'run';
-    rr(c, 190, y - 19, 112, 38, 19); c.fillStyle = hot ? '#d8392c' : 'rgba(18,48,60,.82)'; c.fill();
-    c.save(); c.translate(212, y); c.strokeStyle = 'rgba(255,255,255,.3)'; c.lineWidth = 4.5; circle(c, 0, 0, 10); c.stroke(); c.strokeStyle = '#7fe0ff'; c.lineCap = 'round'; c.beginPath(); c.arc(0, 0, 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, left / st.time)); c.stroke(); c.restore();
-    txt(c, run ? left.toFixed(1) : `${st.time}`, 262, y + 1, 23, '#fff', { align: 'center' });
+    rr(c, 171, y - 19, 95, 38, 19); c.fillStyle = hot ? '#d8392c' : 'rgba(18,48,60,.82)'; c.fill();
+    c.save(); c.translate(190, y); c.strokeStyle = 'rgba(255,255,255,.3)'; c.lineWidth = 4.5; circle(c, 0, 0, 10); c.stroke(); c.strokeStyle = '#7fe0ff'; c.lineCap = 'round'; c.beginPath(); c.arc(0, 0, 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, left / st.time)); c.stroke(); c.restore();
+    txt(c, run ? left.toFixed(1) : `${st.time}`, 233, y + 1, 22, '#fff', { align: 'center' });
     // 잉크
     const bx = 40, bw = 334, by = 56, f = Math.max(0, (sim.inkLeft - this.lineLen) / st.ink), px = bx + bw * (1 - st.par / st.ink), over = sim.used + this.lineLen > st.par + 0.5;
     rr(c, bx, by, bw, 13, 7); c.fillStyle = 'rgba(18,48,60,.72)'; c.fill();

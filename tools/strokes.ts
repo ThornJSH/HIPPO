@@ -1,6 +1,6 @@
 // 모의 플레이어가 긋는 선. 사람이 그을 법한 모양(지붕, 울타리, 바구니, 다리)을 무작위로 만든다.
 import type { Pt, Stage } from '../src/game/types.ts';
-import { Sim } from '../src/game/sim.ts';
+import { DT, Sim } from '../src/game/sim.ts';
 import { extend, length, smooth, blockedAt } from '../src/game/stroke.ts';
 import type { Solid } from '../src/game/physics.ts';
 
@@ -49,14 +49,17 @@ export function draw(path: Pt[], st: Stage, solids: Solid[]): Pt[] | null {
   return smooth(raw, st.ink, solids);
 }
 
-export interface Skill { yawn?: boolean; graft?: boolean }
+export interface Skill { yawn?: boolean; graft?: boolean; /** 하품할 때라고 알아챈 뒤 누르기까지(초) */ late?: number }
 /** skill을 주면 막는 중에도 손을 쓴다: 조원이 모이면 하품하거나, 조원 위로 덧그어 떼어 낸다(보고 움직이는 데 0.6초). */
 export function play(st: Stage, line: Pt[], skill: Skill = {}): { win: boolean; t: number; why: string; sim: Sim } {
   const sim = new Sim(st);
-  sim.start(line, length(line));
+  sim.start(line, length(line)); let wait = 0;
   while (sim.phase === 'run') {
     sim.step(); const q = sim.squad;
-    if (skill.yawn && sim.gauge >= 1 && ((q && (q.t > 0.6 || q.phase === 'heave')) || sim.danger < 12)) sim.yawn();
+    if (skill.yawn) { // 조원이 모이거나 물고기가 코앞까지 오면, 알아채고 누른다
+      wait = sim.gauge >= 1 && ((q && (q.t > 0.25 || q.phase === 'heave')) || sim.danger < 14) ? wait + DT : 0;
+      if (wait > (skill.late ?? 0.35)) { sim.yawn(); wait = 0; }
+    }
     if (skill.graft && q && q.phase === 'gather' && Math.abs(q.t - 0.7) < 0.009 && sim.inkLeft >= 24) {
       const c = q.hooks.slice().sort((a, b) => a.i - b.i).map((h) => ({ x: h.f.b.x, y: h.f.b.y })), raw: Pt[] = [];
       for (const p of c) { if (!raw.length) { if (!blockedAt(p.x, p.y, st, sim.w.solids, sim.hippo)) raw.push(p); } else if (extend(raw, p, st, sim.w.solids, sim.hippo)) break; }
@@ -65,3 +68,6 @@ export function play(st: Stage, line: Pt[], skill: Skill = {}): { win: boolean; 
   }
   return { win: sim.phase === 'won', t: sim.t / st.time, why: sim.why, sim };
 }
+/** 하품까지 쓰는 선은 누르는 때가 조금씩 달라도 이겨야 한다(하품은 운이 섞이므로). 이긴 비율을 돌려준다 */
+export const LATES = [0.1, 0.17, 0.24, 0.31, 0.35, 0.42, 0.49, 0.56, 0.63, 0.7];
+export const steady = (st: Stage, line: Pt[]) => LATES.filter((late) => play(st, line, { yawn: true, late }).win).length / LATES.length;

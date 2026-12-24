@@ -1,7 +1,7 @@
 {
   "name": "save-baby-hippo",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist",
-    "test": "node tools/check.ts",
+    "test": "node tools/check.ts && node tools/sound.ts",
     "tune": "node tools/tune.ts",
     "single": "npm run build && node tools/single.ts"
   },

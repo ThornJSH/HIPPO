@@ -27,7 +27,8 @@ export class Scene {
   img: Images;
   constructor(img: Images, make: (w: number, h: number) => HTMLCanvasElement) { this.img = img; this.make = make; }
 
-  reset() { this.bits = []; this.shake = 0; this.poses.clear(); }
+  /** 하품을 버틴 녀석의 말풍선은 한 번에 둘까지만 */ private told = 0; private wakeAt = 0;
+  reset() { this.bits = []; this.told = 0; this.wakeAt = 0; this.shake = 0; this.poses.clear(); }
 
   /** 물리 한 칸 전의 자세를 적어 두고, 그릴 때 사이를 메운다(느린 화면과 120Hz에서도 매끄럽다). */
   remember(sim: Sim) {
@@ -66,8 +67,10 @@ export class Scene {
       else if (e.t === 'gather') this.say(e.x, e.y - 34, '모여라!', '#ffd9a0');
       else if (e.t === 'heave') { this.say(e.x, e.y - 30, '영차!', '#ffd84a'); this.shake = Math.max(this.shake, 2.5); this.burst(e.x, e.y + 8, 4, '#fff', 70, 'dot'); }
       else if (e.t === 'scatter') this.say(e.x, e.y - 30, '우르르~', '#bdeefb');
-      else if (e.t === 'yawn') { for (let i = 0; i < 3; i++) this.bits.push({ x: e.x, y: e.y, vx: 0, vy: 0, r: YAWN_R * (1 - i * 0.22), life: 0.75 + i * 0.12, max: 0.75 + i * 0.12, col: '#ffe9a8', kind: 'ring' }); this.say(e.x, e.y - 50, '하아암~', '#fff3c2'); }
+      else if (e.t === 'yawn') { this.told = 2; for (let i = 0; i < 3; i++) this.bits.push({ x: e.x, y: e.y, vx: 0, vy: 0, r: YAWN_R * (1 - i * 0.22), life: 0.75 + i * 0.12, max: 0.75 + i * 0.12, col: '#ffe9a8', kind: 'ring' }); this.say(e.x, e.y - 50, '하아암~', '#fff3c2'); }
       else if (e.t === 'doze' && e.v > 0) { this.bits.push({ x: e.x, y: e.y, vx: 0, vy: 0, r: 34, life: 0.4, max: 0.4, col: '#ffe9a8', kind: 'ring' }); }
+      else if (e.t === 'resist' && this.told-- > 0) this.say(e.x, e.y - 20, '흥!', '#ffd9a0');
+      else if (e.t === 'wake' && sim.t > this.wakeAt) { this.wakeAt = sim.t + 1.2; this.say(e.x, e.y - 20, '번쩍!', '#ffe48a'); }
       else if (e.t === 'lose') { if (e.why !== 'fall') this.burst(sim.hippo.x, sim.hippo.y, 22, '#dff6ff', 190, 'bubble'); this.shake = 9; }
       else if (e.t === 'win') for (let i = 0; i < 26; i++) this.bits.push({ x: sim.hippo.x, y: sim.hippo.y, vx: Math.cos(i) * (60 + i * 7), vy: Math.sin(i * 1.7) * 150 - 90, r: 5, life: 1.5, max: 1.5, col: ['#ff7aa8', '#ffd84a', '#8fdc4e', '#7fd8ff'][i % 4], kind: i % 3 ? 'dot' : 'leaf' });
     }
