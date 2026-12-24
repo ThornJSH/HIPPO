@@ -44,7 +44,7 @@ export const fishColor = (k: FishKind) => COL[k][0];
 export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: number, look: { x: number; y: number }) {
   const [body, belly, fin] = COL[f.kind], asleep = f.sleep > 0, b = f.b;
   const sp = Math.hypot(b.vx, b.vy);
-  let ang = f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
+  let ang = f.crew || f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
   let flip = Math.cos(ang) < 0 ? -1 : 1;
   if (asleep) { flip = f.face; ang = flip < 0 ? Math.PI - 0.15 : 0.15; } else f.face = flip;
   c.save(); c.translate(x, y);
@@ -68,7 +68,7 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   c.save(); c.clip(); c.fillStyle = belly; c.beginPath(); c.ellipse(0.1, 0.72, 1, 0.55, 0, 0, TAU); c.fill(); c.fillStyle = 'rgba(255,255,255,.28)'; c.beginPath(); c.ellipse(-0.05, -0.62, 0.6, 0.18, 0, 0, TAU); c.fill(); c.restore();
   c.stroke();
   // 입
-  const open = asleep ? 0.05 : f.mode === 2 ? 0.34 : 0.13 + 0.12 * Math.abs(Math.sin(t * 9 + f.ph));
+  const open = asleep ? 0.05 : f.crew ? 0.3 : f.mode === 2 ? 0.34 : 0.13 + 0.12 * Math.abs(Math.sin(t * 9 + f.ph));
   c.beginPath(); c.moveTo(1, 0.1 - open * 0.3); c.quadraticCurveTo(0.6, 0.12, 0.34, 0.2); c.quadraticCurveTo(0.62, 0.3 + open, 0.9, 0.24 + open); c.closePath(); c.fillStyle = '#5a1020'; c.fill(); c.stroke();
   if (!asleep) { c.fillStyle = '#fff'; c.beginPath(); for (let i = 0; i < 3; i++) { const q = 0.92 - i * 0.18; c.moveTo(q, 0.1); c.lineTo(q - 0.08, 0.1 + 0.16 + open * 0.3); c.lineTo(q - 0.16, 0.13); } c.fill(); }
   // 눈
@@ -80,6 +80,10 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   }
   if (f.kind === 'smart') { c.strokeStyle = '#ffd84a'; c.lineWidth = 0.13; circle(c, ex, ey, 0.36); c.stroke(); c.beginPath(); c.moveTo(ex - 0.36, ey); c.lineTo(-0.5, ey - 0.12); c.stroke(); c.strokeStyle = INK; }
   if (f.kind === 'big') { c.fillStyle = '#ffc933'; c.lineWidth = 0.07; c.beginPath(); c.moveTo(-0.32, -0.86); c.lineTo(-0.44, -1.42); c.lineTo(-0.14, -1.14); c.lineTo(0.06, -1.5); c.lineTo(0.24, -1.14); c.lineTo(0.52, -1.34); c.lineTo(0.38, -0.8); c.closePath(); c.fill(); c.stroke(); }
+  if (f.crew) { // 조원의 머리띠
+    c.beginPath(); c.moveTo(-0.42, -0.78); c.quadraticCurveTo(0.2, -0.86, 0.76, -0.5); c.strokeStyle = INK; c.lineWidth = 0.46; c.stroke(); c.strokeStyle = '#fff'; c.lineWidth = 0.28; c.stroke();
+    c.strokeStyle = INK; c.lineWidth = 0.3; c.beginPath(); c.moveTo(-0.42, -0.78); c.lineTo(-0.95, -0.95 + wag * 0.5); c.moveTo(-0.42, -0.78); c.lineTo(-0.9, -0.62 + wag * 0.5); c.stroke(); c.strokeStyle = '#fff'; c.lineWidth = 0.15; c.stroke(); circle(c, 0.2, -0.79, 0.13); c.fillStyle = '#e8372c'; c.fill();
+  }
   // 옆지느러미
   c.fillStyle = fin; c.beginPath(); c.ellipse(-0.2, 0.22 + wag * 0.1, 0.26, 0.14, 0.5 + wag, 0, TAU); c.fill();
   c.restore();

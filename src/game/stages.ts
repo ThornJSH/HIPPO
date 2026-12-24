@@ -32,10 +32,10 @@ export const LAYOUTS: Layout[] = [
   { name: '대왕 피라니아', tip: '대왕은 숨을 고른 뒤 세게 들이받아요', time: 11, hippo: { x: 200, y: 541 }, blocks: [FULL, b(200, 608, 128, 76), b(50, 430, 80, 22), b(350, 430, 80, 22)], nests: [n('big', 200, 145, 1, { at: 0.6 }), n('red', 200, 145, 6, { at: 1.2 })] },
 
   // ───── 2장 해초 숲: 물살, 스펀지, 성게, 꼬마떼
-  { name: '꼬마 떼', tip: '꼬마는 작은 틈으로도 들어와요', time: 9, hippo: { x: 200, y: 611 }, blocks: [FULL, b(105, 430, 120, 22), b(295, 430, 120, 22)], nests: [n('mini', 200, 145, 14)] },
+  { name: '영차, 힘을 합쳐', tip: '여럿이 모여 선을 들어올려요! 하품으로 재우세요', time: 10, hippo: { x: 200, y: 611 }, blocks: [FULL, b(105, 430, 120, 22), b(295, 430, 120, 22)], nests: [n('red', 200, 145, 9)] },
   { name: '옆으로 흐르는 물', tip: '물살이 하마와 선을 밀어요', time: 9, hippo: { x: 110, y: 611 }, blocks: [FULL, b(180, 420, 130, 22)], currents: [{ x: 200, y: 585, w: 400, h: 110, ax: 330, ay: 0 }], hazards: [{ kind: 'urchin', x: 372, y: 618, r: 22 }], nests: [n('red', 90, 150, 9)] },
   { name: '통통 스펀지', hippo: { x: 200, y: 360 }, time: 9, blocks: [b(200, 600, 140, 50, { kind: 'sponge' }), fl(-10, 74, 600), fl(326, 410, 600)], nests: [n('red', 200, 135, 8)] },
-  { name: '솟는 거품', hippo: { x: 200, y: 611 }, time: 10, blocks: [FULL, b(80, 520, 90, 22), b(320, 520, 90, 22)], currents: [{ x: 200, y: 520, w: 130, h: 260, ax: 0, ay: -760 }], nests: [n('red', 90, 150, 6), n('mini', 310, 150, 7)] },
+  { name: '솟는 거품', tip: '꼬마는 작은 틈으로도 들어와요', hippo: { x: 200, y: 611 }, time: 10, blocks: [FULL, b(80, 520, 90, 22), b(320, 520, 90, 22)], currents: [{ x: 200, y: 520, w: 130, h: 260, ax: 0, ay: -760 }], nests: [n('red', 90, 150, 6), n('mini', 310, 150, 7)] },
   { name: '성게 골짜기', tip: '성게에 닿아도 안 돼요', hippo: { x: 200, y: 521 }, time: 10, blocks: [FULL, b(200, 595, 84, 90)], hazards: [{ kind: 'urchin', x: 112, y: 616, r: 24 }, { kind: 'urchin', x: 288, y: 616, r: 24 }], nests: [n('red', 200, 140, 10)] },
   { name: '스펀지 우물', hippo: { x: 200, y: 521 }, time: 10, blocks: [FULL, b(200, 597, 74, 94), b(70, 560, 34, 160, { kind: 'sponge' }), b(330, 560, 34, 160, { kind: 'sponge' })], nests: [n('red', 80, 150, 7), n('mini', 320, 150, 8)] },
   { name: '낭떠러지 물살', hippo: { x: 300, y: 511 }, time: 10, blocks: [b(290, 560, 240, 40), fl(-10, 110)], currents: [{ x: 230, y: 480, w: 340, h: 110, ax: -70, ay: 0 }], nests: [n('mini', 90, 160, 8), n('red', 310, 140, 4, { at: 1 })] },
@@ -82,8 +82,16 @@ export const LAYOUTS: Layout[] = [
 
 const PLAIN: Tuned = { count: 1, speed: 1, ink: 480, par: 300, pearl: { x: 200, y: 540 }, hint: [], rate: 0, tries: 0 };
 
+/** 힘을 합칠 수 있는 물고기(돌진, 복어, 대왕은 혼자 논다) */
+const TEAM: Nest['kind'][] = ['red', 'mini', 'smart'];
+function crewOf(l: Layout, no: number) {
+  if (no < 11 || l.lift === false || l.nests.reduce((a, q) => a + (TEAM.includes(q.kind) ? q.n : 0), 0) < 5) return null;
+  const k = (no - 11) / 39; // 뒤로 갈수록 자주, 여럿이
+  return { size: Math.round(4 + 3 * k), every: +(5 - 2.4 * k).toFixed(2), power: +(0.5 + 0.35 * Math.min(1, k * 1.6)).toFixed(2) };
+}
+
 export function makeStage(i: number, t: Partial<Tuned> = {}): Stage {
   const l = LAYOUTS[i], s = (tuned as Record<string, Partial<Tuned>>)[String(i + 1)] || {};
-  return { ...PLAIN, ...s, ...t, ...l, no: i + 1, chapter: Math.floor(i / 10), time: l.time ?? 10, yawn: i >= 2 };
+  return { ...PLAIN, ...s, ...t, ...l, no: i + 1, chapter: Math.floor(i / 10), time: l.time ?? 10, yawn: i >= 2, crew: crewOf(l, i + 1) };
 }
 export const STAGE_COUNT = LAYOUTS.length;

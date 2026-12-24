@@ -1,12 +1,15 @@
 // 한 단계의 규칙과 진행. 화면과 무관해서 브라우저 밖(tools/)에서도 그대로 돌아간다.
 import type { FishKind, Pt, Rock, Stage } from './types.ts';
-import { World, boxSolid, circleBody, polyBody, roundSolid } from './physics.ts';
+import { World, boxSolid, circleBody, circleVsSolid, polyBody, roundSolid } from './physics.ts';
 import type { Body, Solid } from './physics.ts';
 import { HIPPO_R, LINE_R } from './stroke.ts';
 
 export const W = 400, H = 700, DT = 1 / 60;
 /** 하품이 처음 닿는 거리, 물고기끼리 옮는 거리, 옮는 횟수 */
 export const YAWN_R = 85, SPREAD_R = 62, SPREAD_GEN = 4;
+/** 협동 들어올리기: 한 마리가 위로 당기는 힘, 들리는 빠르기 상한, 최소 인원, 모이는 시간, "영차" 한 번의 길이와 횟수 */
+export const LIFT = { force: 1800, speed: 100, min: 3, gather: 1.7, beat: 0.5, beats: 3 };
+export interface Squad { phase: 'gather' | 'heave'; t: number; line: Body; hooks: { i: number; side: number; f: Fish; on: boolean }[]; x: number; y: number; beat: number }
 export const TUNE = { lineMass: 0.02 };
 export const INK_REGEN = 11; // 초당
 const CELL = 10, COLS = 40, ROWS = 72;
@@ -20,9 +23,9 @@ export const FISH: Record<FishKind, { r: number; mass: number; speed: number; ac
   big: { r: 25, mass: 9, speed: 105, acc: 480, rest: 0.3 },
 };
 
-export interface Fish { kind: FishKind; b: Body; born: number; ph: number; recoil: number; sleep: number; gen: number; spread: number; mode: 0 | 1 | 2; timer: number; dx: number; dy: number; face: number }
+export interface Fish { kind: FishKind; b: Body; born: number; ph: number; recoil: number; sleep: number; gen: number; spread: number; mode: 0 | 1 | 2; timer: number; dx: number; dy: number; face: number; /** 들어올리기 조원 */ crew: boolean; /** 들린 틈으로 뛰어드는 시간 */ rush: number }
 export type Ev =
-  | { t: 'spawn' | 'hit' | 'thud' | 'rock' | 'charge' | 'puff' | 'crumble' | 'yawn' | 'doze' | 'graft'; x: number; y: number; v: number }
+  | { t: 'spawn' | 'hit' | 'thud' | 'rock' | 'charge' | 'puff' | 'crumble' | 'yawn' | 'doze' | 'graft' | 'gather' | 'heave' | 'scatter'; x: number; y: number; v: number }
   | { t: 'win' } | { t: 'lose'; why: Why; x: number; y: number };
 export type Why = 'fish' | 'fall' | 'urchin' | 'jelly' | 'rock';
 
@@ -41,6 +44,8 @@ export class Sim {
   /** 하품 게이지 0~1 */
   gauge = 0;
   yawning = 0;
+  squad: Squad | null = null;
+  private crewAt = 0;
   fish: Fish[] = [];
   phase: 'ready' | 'run' | 'won' | 'lost' = 'ready';
   why: Why = 'fish';
@@ -84,7 +89,8 @@ export class Sim {
       for (let i = 0; i <= 12; i++) pts.push({ x: l.x - dx + dx * i / 6, y: l.y - dy + dy * i / 6 });
       w.add(polyBody('log', pts, 9, 0.05, { rest: 0.1, fric: 0.5, ld: 0.3, ad: 0.6 }));
     }
-    w.ignore = (a, b) => a.tag === 'fish' && b.tag === 'rock' || a.tag === 'rock' && b.tag === 'fish';
+    // 조원은 동료 사이를 비집고 자리로 간다
+    w.ignore = (a, b) => a.tag === 'fish' && b.tag === 'fish' && (a.data.crew !== b.data.crew) || a.tag === 'fish' && b.tag === 'rock' || a.tag === 'rock' && b.tag === 'fish';
     w.onHit = (a, b, s, v, x, y) => this.hit(a, b, s, v, x, y);
     w.reset();
     for (const n of st.nests) {
@@ -115,12 +121,13 @@ export class Sim {
   graft(pts: Pt[], len: number) {
     if (this.phase !== 'run' || pts.length < 2) return;
     this.used += len;
-    let P = pts.slice(), cut: boolean[] = [], mx = 0, my = 0, L = 0, m = 0;
+    let P = pts.slice(), cut: boolean[] = [], mx = 0, my = 0, L = 0, m = 0, moved = false;
     const joined: Body[] = [];
     for (const b of this.lines) {
       if (!touches(b, pts)) continue;
       joined.push(b);
       const off = P.length; cut[off - 1] = true;
+      if (this.squad && this.squad.line === b) { moved = true; for (const h of this.squad.hooks) h.i += off; }
       for (let i = 0; i < b.wp.length; i += 2) P.push({ x: b.wp[i], y: b.wp[i + 1] });
       for (let i = 0; i < b.wp.length / 2; i++) if (b.cut[i]) cut[off + i] = true;
       mx += b.vx * b.mass; my += b.vy * b.mass; m += b.mass; L += b.w / b.ii;
@@ -129,6 +136,10 @@ export class Sim {
     if (joined.length) { n.vx = mx / n.mass; n.vy = my / n.mass; n.w = L * n.ii; }
     for (const b of joined) { this.w.remove(b); this.lines.splice(this.lines.indexOf(b), 1); }
     this.lines.push(this.w.add(n));
+    if (this.squad) { // 덧그은 덩굴에 닿은 조원은 떨어져 나간다
+      for (const h of this.squad.hooks) if (pts.some((p) => Math.hypot(p.x - h.f.b.x, p.y - h.f.b.y) < h.f.b.r + LINE_R + 13)) this.drop(h.f, true);
+      if (moved) this.squad.line = n;
+    }
     const e = pts[pts.length - 1];
     this.events.push({ t: 'graft', x: joined.length ? pts[0].x : e.x, y: joined.length ? pts[0].y : e.y, v: joined.length });
   }
@@ -143,6 +154,7 @@ export class Sim {
   }
   private doze(f: Fish, gen: number) {
     if (f.sleep > 0) return;
+    f.crew = false; f.rush = 0;
     f.sleep = f.kind === 'big' ? 1.8 : 4; f.gen = gen; f.spread = 0.28; f.mode = 0; f.timer = 1.2;
     const dx = f.b.x - this.hippo.x, dy = f.b.y - this.hippo.y, d = Math.hypot(dx, dy) || 1, v = f.kind === 'big' ? 90 : 190; // 스르르 밀려난다
     f.b.vx = dx / d * v; f.b.vy = dy / d * v;
@@ -167,7 +179,7 @@ export class Sim {
     const d = FISH[kind], q = this.rnd() * 6.28, m = kind === 'big' ? 0 : 14;
     const b = circleBody('fish', x + Math.cos(q) * m, y + Math.sin(q) * m, d.r, d.mass, { rest: d.rest, fric: 0.1, g: 0, ld: 0, ad: 4 });
     b.vx = Math.cos(q) * 90; b.vy = Math.sin(q) * 90;
-    const f: Fish = { kind, b, born: this.t, ph: this.rnd() * 6.28, recoil: 0.15, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0.7 + this.rnd() * 0.9, dx: 0, dy: 1, face: 1 };
+    const f: Fish = { kind, b, born: this.t, ph: this.rnd() * 6.28, recoil: 0.15, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0.7 + this.rnd() * 0.9, dx: 0, dy: 1, face: 1, crew: false, rush: 0 };
     b.data = f; this.w.add(b); this.fish.push(f);
     this.events.push({ t: 'spawn', x, y, v: 1 });
   }
@@ -208,7 +220,7 @@ export class Sim {
   private q = new Int32Array(COLS * ROWS * 2);
 
   private aim(f: Fish): Pt {
-    const F = f.kind === 'smart' ? this.fieldB : this.fieldA, b = f.b, hx = this.hippo.x, hy = this.hippo.y;
+    const F = f.kind === 'smart' || f.rush > 0 ? this.fieldB : this.fieldA, b = f.b, hx = this.hippo.x, hy = this.hippo.y;
     const dx = hx - b.x, dy = hy - b.y, d = Math.hypot(dx, dy) || 1;
     // 곧장 보이면 직진
     let clear = true;
@@ -251,6 +263,8 @@ export class Sim {
       b.r += ((f.mode ? 23 : 11) - b.r) * 0.12;
       b.ii = 1 / (0.5 * b.mass * b.r * b.r);
     }
+    if (f.crew) return; // 조원은 crewStep이 움직인다
+    f.rush -= DT;
     let v = d.speed * sp, acc = d.acc * sp;
     if (f.kind === 'dash' || f.kind === 'big') {
       if (f.mode === 0 && f.timer <= 0) { const p = this.aim(f); f.mode = 1; f.timer = 0.5; f.dx = p.x; f.dy = p.y; this.events.push({ t: 'charge', x: b.x, y: b.y, v: b.r }); }
@@ -266,11 +280,98 @@ export class Sim {
       }
     }
     if (f.recoil > 0) acc *= 0.12;
+    const lifting = this.squad && this.squad.phase === 'heave' && this.squad.t < LIFT.beat * (LIFT.beats - 0.8);
     const p = this.aim(f), k = Math.sin(this.t * 5 + f.ph) * 0.38, c = Math.cos(k), s = Math.sin(k);
     v *= 0.9 + 0.2 * Math.sin(this.t * 2.3 + f.ph * 3);
+    if (lifting && f.kind !== 'big') { const dx = b.x - this.hippo.x, dy = b.y - this.hippo.y, d = Math.hypot(dx, dy) || 1; if (d < 150) { p.x = dx / d; p.y = dy / d; v *= 0.7; } } // 드는 동안 나머지는 비켜 준다
     let ax = ((p.x * c - p.y * s) * v - b.vx) * 9, ay = ((p.x * s + p.y * c) * v - b.vy) * 9;
     const m = Math.hypot(ax, ay); if (m > acc) { ax *= acc / m; ay *= acc / m; }
     b.vx += ax * DT; b.vy += ay * DT;
+  }
+
+  // ───── 협동 들어올리기
+  private drop(f: Fish, hit: boolean) { f.crew = false; if (hit) { f.recoil = 0.5; const dx = f.b.x - this.hippo.x, dy = f.b.y - this.hippo.y, d = Math.hypot(dx, dy) || 1; f.b.vx = dx / d * 260; f.b.vy = dy / d * 260; } }
+  private breakUp(): null {
+    const q = this.squad!; for (const h of q.hooks) h.f.crew = false;
+    this.events.push({ t: 'scatter', x: q.x, y: q.y, v: 1 }); this.crewAt = this.t + this.st.crew!.every * 0.8;
+    return null;
+  }
+  /** 갈고리 i의 자리: 덩굴 바깥쪽에 입을 댄 곳 */
+  private hookAt(b: Body, i: number, side: number, r: number): Pt {
+    const w = b.wp, n = w.length / 2, a = Math.max(0, i - 1), c = Math.min(n - 1, i + 1);
+    const tx = w[c * 2] - w[a * 2], ty = w[c * 2 + 1] - w[a * 2 + 1], l = Math.hypot(tx, ty) || 1, d = LINE_R + r + 0.5;
+    return { x: w[i * 2] - ty / l * d * side, y: w[i * 2 + 1] + tx / l * d * side };
+  }
+  /** 덩굴의 양 끝 가운데 물기 좋은 쪽을 골라 자리를 나눈다 */
+  private form(size: number) {
+    const team = this.fish.filter((f) => f.sleep <= 0 && f.rush <= 0 && (f.kind === 'red' || f.kind === 'mini' || f.kind === 'smart') && this.t - f.born > 0.6);
+    if (team.length < LIFT.min + 1) return;
+    let best: { b: Body; spots: { i: number; side: number }[]; x: number; y: number; s: number } | null = null;
+    for (const b of this.lines) {
+      const n = b.wp.length / 2, ends: [number, number][] = [[0, 1], [n - 1, -1]];
+      for (let i = 0; i < n - 1; i++) if (b.cut[i]) ends.push([i, -1], [i + 1, 1]);
+      for (const [e, dir] of ends) {
+        const spots: { i: number; side: number }[] = [];
+        for (let k = 1; k < 26 && spots.length < size; k += 4) {
+          const i = e + dir * k; if (i < 1 || i > n - 2 || b.cut[i] || b.cut[i - 1]) break;
+          const A = this.hookAt(b, i, 1, 9), B = this.hookAt(b, i, -1, 9), h = this.hippo;
+          const side = Math.hypot(A.x - h.x, A.y - h.y) > Math.hypot(B.x - h.x, B.y - h.y) ? 1 : -1, p = side > 0 ? A : B;
+          if (p.x < 10 || p.x > 390 || this.w.solids.some((s) => s.tag !== 'wall' && circleVsSolid(p.x, p.y, 7, s))) continue;
+          spots.push({ i, side });
+        }
+        if (spots.length < LIFT.min) continue;
+        const x = b.wp[e * 2], y = b.wp[e * 2 + 1], near = team.reduce((a, f) => a + Math.hypot(f.b.x - x, f.b.y - y), 0) / team.length;
+        const s = spots.length * 30 - near * 0.5 + y * 0.1 - Math.hypot(x - this.hippo.x, y - this.hippo.y) * 0.3;
+        if (!best || s > best.s) best = { b, spots, x, y, s };
+      }
+    }
+    if (!best) return;
+    const q: Squad = { phase: 'gather', t: 0, line: best.b, hooks: [], x: best.x, y: best.y, beat: 0 };
+    for (const sp of best.spots) {
+      const p = this.hookAt(best.b, sp.i, sp.side, 9);
+      let bf: Fish | null = null, bd = 330;
+      for (const f of team) { const d = Math.hypot(f.b.x - p.x, f.b.y - p.y); if (!f.crew && d < bd) { bd = d; bf = f; } }
+      if (!bf) continue;
+      bf.crew = true; q.hooks.push({ ...sp, f: bf, on: false });
+    }
+    if (q.hooks.length < LIFT.min) { for (const h of q.hooks) h.f.crew = false; return; }
+    this.squad = q; this.events.push({ t: 'gather', x: q.x, y: q.y, v: q.hooks.length });
+  }
+  private crewStep(size: number, every: number) {
+    if (!this.crewAt) this.crewAt = Math.max(3, every * 0.88); // 첫 하품이 찰 무렵에 처음 모인다
+    const q = this.squad;
+    if (!q) { if (this.t >= this.crewAt) { this.crewAt = this.t + 0.4; this.form(size); } return; }
+    q.t += DT; q.hooks = q.hooks.filter((h) => h.f.crew);
+    if (q.hooks.length < LIFT.min) { this.squad = this.breakUp(); return; }
+    const b = q.line; let on = 0, X = 0, Y = 0;
+    for (const h of q.hooks) { // 제자리로 헤엄쳐 가서 문다
+      const f = h.f.b, p = this.hookAt(b, h.i, h.side, f.r), dx = p.x - f.x, dy = p.y - f.y, d = Math.hypot(dx, dy) || 1, v = Math.min(h.on ? 420 : 300, d * 14);
+      if (d < 9) h.on = true; else if (d > 40) h.on = false;
+      const k = h.on ? 0.6 : 0.2; f.vx += (dx / d * v - f.vx) * k; f.vy += (dy / d * v - f.vy) * k;
+      if (h.on) { on++; X += b.wp[h.i * 2]; Y += b.wp[h.i * 2 + 1]; h.f.face = f.x < b.wp[h.i * 2] ? 1 : -1; }
+      const lx = b.wp[h.i * 2] - f.x, ly = b.wp[h.i * 2 + 1] - f.y, l = Math.hypot(lx, ly) || 1; h.f.dx = h.on ? lx / l : dx / d; h.f.dy = h.on ? ly / l : dy / d; // 바라보는 쪽(그림용)
+    }
+    if (on) { q.x = X / on; q.y = Y / on; }
+    if (q.phase === 'gather') {
+      if ((on === q.hooks.length && q.t > 0.9) || q.t > LIFT.gather) {
+        if (on < LIFT.min) { this.squad = this.breakUp(); return; }
+        q.phase = 'heave'; q.t = 0; q.beat = 0; q.hooks = q.hooks.filter((h) => h.on || ((h.f.crew = false), false));
+      }
+      return;
+    }
+    const n = Math.floor(q.t / LIFT.beat);
+    if (n >= LIFT.beats) { // 다 들었으면 틈으로 뛰어든다
+      for (const f of this.fish) if (f.sleep <= 0 && Math.hypot(f.b.x - q.x, f.b.y - q.y) < 130) f.rush = 1.3;
+      for (const h of q.hooks) h.f.crew = false;
+      this.squad = null; this.crewAt = this.t + every; return;
+    }
+    if (n >= q.beat) { q.beat = n + 1; this.events.push({ t: 'heave', x: q.x, y: q.y, v: q.hooks.length }); for (const f of this.fish) if (!f.crew && f.sleep <= 0) f.rush = 0.7; }
+    const pull = q.t % LIFT.beat < LIFT.beat * 0.72 ? 1.15 : 0.6, out = Math.sign(q.x - this.hippo.x) * 0.22;
+    for (const h of q.hooks) if (h.on) {
+      const rx = b.wp[h.i * 2] - b.x, ry = b.wp[h.i * 2 + 1] - b.y; if (b.vy + b.w * rx < -LIFT.speed * this.st.crew!.power) continue;
+      const jy = -LIFT.force * this.st.crew!.power * pull * (h.f.kind === 'mini' ? 0.7 : 1) * DT, jx = -jy * out;
+      b.vx += jx * b.im; b.vy += jy * b.im; b.w += (rx * jy - ry * jx) * b.ii;
+    }
   }
 
   private flow() {
@@ -303,8 +404,9 @@ export class Sim {
     }
     const cell = Math.floor(this.hippo.x / CELL) * 100 + Math.floor(this.hippo.y / CELL);
     if (this.dirty || cell !== this.hx || (this.moving && this.frame % 8 === 0)) { this.field(this.fieldA, false); this.hx = cell; this.dirty = false; }
-    if (this.fish.some((f) => f.kind === 'smart') && this.frame % 8 === 1) this.field(this.fieldB, true);
+    if ((this.st.crew || this.fish.some((f) => f.kind === 'smart')) && this.frame % 8 === 1) this.field(this.fieldB, true);
     for (const f of this.fish) this.swim(f);
+    if (this.st.crew) this.crewStep(this.st.crew.size, this.st.crew.every);
     this.flow();
     this.w.step(DT);
 

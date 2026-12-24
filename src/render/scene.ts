@@ -1,6 +1,6 @@
 // 한 단계의 장면 그리기와 입자 효과.
 import type { Sim } from '../game/sim.ts';
-import { YAWN_R, H, W } from '../game/sim.ts';
+import { LIFT, YAWN_R, H, W } from '../game/sim.ts';
 import type { FishKind, Stage } from '../game/types.ts';
 import { circle, drawFish, drawHippo, drawLog, drawNest, drawPearl, drawRock, drawSolid, drawVine, INK, strands, txt } from './art.ts';
 import type { Ctx, Images } from './art.ts';
@@ -60,6 +60,9 @@ export class Scene {
       else if (e.t === 'rock') this.burst(e.x, e.y, 6, '#cfd6da', 60, 'dot');
       else if (e.t === 'crumble') { this.burst(e.x, e.y, 18, '#c9b08a', 130, 'dot', e.v); this.shake = 5; }
       else if (e.t === 'graft') { this.burst(e.x, e.y, 9, '#8fdc4e', 90, 'leaf'); if (e.v) this.say(e.x, e.y - 24, '접붙기!', '#e9ff9a'); }
+      else if (e.t === 'gather') this.say(e.x, e.y - 34, '모여라!', '#ffd9a0');
+      else if (e.t === 'heave') { this.say(e.x, e.y - 30, '영차!', '#ffd84a'); this.shake = Math.max(this.shake, 2.5); this.burst(e.x, e.y + 8, 4, '#fff', 70, 'dot'); }
+      else if (e.t === 'scatter') this.say(e.x, e.y - 30, '우르르~', '#bdeefb');
       else if (e.t === 'yawn') { for (let i = 0; i < 3; i++) this.bits.push({ x: e.x, y: e.y, vx: 0, vy: 0, r: YAWN_R * (1 - i * 0.22), life: 0.75 + i * 0.12, max: 0.75 + i * 0.12, col: '#ffe9a8', kind: 'ring' }); this.say(e.x, e.y - 50, '하아암~', '#fff3c2'); }
       else if (e.t === 'doze' && e.v > 0) { this.bits.push({ x: e.x, y: e.y, vx: 0, vy: 0, r: 34, life: 0.4, max: 0.4, col: '#ffe9a8', kind: 'ring' }); }
       else if (e.t === 'lose') { if (e.why !== 'fall') this.burst(sim.hippo.x, sim.hippo.y, 22, '#dff6ff', 190, 'bubble'); this.shake = 9; }
@@ -105,6 +108,13 @@ export class Scene {
     sim.lines.forEach((b) => { const p = this.at(b, k); drawVine(c, strands(b, p.x, p.y, p.a), Math.min(1, sim.t * 1.6)); });
     for (const s of sim.w.solids) if (s.tag === 'jelly') { const p = this.at(s, k); drawSolid(c, s, p.x, p.y, 0, t, 0); }
     for (const f of sim.fish) { const p = this.at(f.b, k), g = Math.min(1, 0.4 + (sim.t - f.born) * 3); drawFish(c, f, p.x, p.y, f.b.r * g, t, h); }
+    const q = sim.squad;
+    if (q && sim.phase === 'run') { // 모이는 자리와 남은 시간, 들어올리는 화살표
+      c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
+      if (q.phase === 'gather') { const p = Math.min(1, q.t / LIFT.gather); c.lineWidth = 7; c.strokeStyle = 'rgba(18,48,60,.55)'; circle(c, q.x, q.y, 27); c.stroke(); c.lineWidth = 4; c.strokeStyle = '#ff9d2b'; c.beginPath(); c.arc(q.x, q.y, 27, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); c.stroke(); }
+      else for (const d of [-1, 1]) { const y = q.y - 26 - ((t * 60) % 14); c.beginPath(); c.moveTo(q.x + d * 26 - 8, y + 8); c.lineTo(q.x + d * 26, y); c.lineTo(q.x + d * 26 + 8, y + 8); c.lineWidth = 7; c.strokeStyle = INK; c.stroke(); c.lineWidth = 3.6; c.strokeStyle = '#ffd84a'; c.stroke(); }
+      c.restore();
+    }
     if (o.preview && o.preview.p.length > 1) drawVine(c, [o.preview.p], 0, o.preview.bad);
     if (st.dark) { // 어둠: 하마 둘레만 환하다
       const g = c.createRadialGradient(h.x, h.y, 70, h.x, h.y, 330); g.addColorStop(0, 'rgba(10,8,32,0)'); g.addColorStop(0.5, 'rgba(10,8,32,.34)'); g.addColorStop(1, 'rgba(10,8,32,.6)'); c.fillStyle = g; c.fillRect(-3000, -1500, 6400, 4000);

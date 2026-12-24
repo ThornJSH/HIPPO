@@ -46,7 +46,7 @@ export class App {
     this.c = c; this.img = img; this.save = save; this.host = host; this.scene = new Scene(img, host.make);
     host.sound.on = save.sound;
     const ks: FishKind[] = ['red', 'mini', 'dash', 'smart', 'puff', 'red', 'mini'];
-    this.swim = ks.map((kind, i) => ({ y: 0.1 + i * 0.13, v: (i % 2 ? -1 : 1) * (34 + i * 7), f: { kind, b: { x: (i * 131) % 440, y: 0, vx: i % 2 ? -60 : 60, vy: 0 } as any, born: 0, ph: i * 1.7, recoil: 0, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0, dx: 1, dy: 0, face: 1 } }));
+    this.swim = ks.map((kind, i) => ({ y: 0.1 + i * 0.13, v: (i % 2 ? -1 : 1) * (34 + i * 7), f: { kind, b: { x: (i * 131) % 440, y: 0, vx: i % 2 ? -60 : 60, vy: 0 } as any, born: 0, ph: i * 1.7, recoil: 0, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0, dx: 1, dy: 0, face: 1, crew: false, rush: 0 } }));
     this.chapter = Math.floor((Math.min(save.last, STAGE_COUNT) - 1) / 10);
     this.no = Math.min(save.last, STAGE_COUNT);
     this.load(this.no); this.intro = 9;
@@ -300,7 +300,7 @@ export class App {
     // 안내, 힌트, 하품
     const bot = this.oy + 700 > this.vh - 4 ? this.vh : Math.min(this.vh, this.oy + 700 + 30), ty = bot - 29;
     if (sim.phase === 'ready') {
-      const canHint = (this.fails[this.no] || 0) >= 2 && st.hint.length > 0, s = this.hint ? '흰 점선을 따라 그어 보세요' : st.tip || '선을 그으면 피라니아가 나와요', x1 = canHint ? 60 : 14;
+      const canHint = (this.fails[this.no] || 0) >= 2 && st.hint.length > 0, s = this.hint ? (st.help ? '흰 점선대로 긋고, 모이면 하품하세요' : '흰 점선을 따라 그어 보세요') : st.tip || '선을 그으면 피라니아가 나와요', x1 = canHint ? 60 : 14;
       rr(c, x1, ty - 18, 386 - x1, 36, 18); c.fillStyle = 'rgba(18,48,60,.78)'; c.fill(); txt(c, s, (x1 + 386) / 2, ty + 1, 18, '#fff', { max: 356 - x1 });
       if (canHint) this.icon('hint', 34, ty, 'bulb', () => { this.hint = !this.hint; });
     } else if (sim.phase === 'run') {
@@ -313,6 +313,10 @@ export class App {
         if (full) this.btns.push({ id: 'yawn', x: X, y: ty - 24, w: w2, h: 48, fn: () => this.yawn() });
       }
       if (ink >= 30 && !this.grafting) txt(c, '그어서 덧그리기', st.yawn ? 66 : 200, ty + 1, st.yawn ? 15 : 18, '#fff', { stroke: INK, sw: 5, max: 118 });
+    }
+    if (sim.phase === 'run' && sim.squad && this.no <= 20 && !this.grafting) { // 처음 만나는 동안만 알려 준다
+      const m = sim.gauge >= 1 ? '모여서 들어올리려 해요! 지금 톡, 하품!' : '모여서 들어올리려 해요! 그 위로 덧그어요';
+      rr(c, 28, 72, 344, 28, 14); c.fillStyle = 'rgba(200,80,20,.92)'; c.fill(); txt(c, m, 200, 87, 16.5, '#fff', { max: 326 });
     }
     // 시작 글자
     if (this.intro < 1.9 && sim.phase === 'ready' && !this.raw.length) {

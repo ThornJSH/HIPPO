@@ -35,6 +35,9 @@ export class Sound {
       case 'puff': if (this.gate(k, 150)) this.tone(160, 420, 0.3, 0.12, 'triangle'); break;
       case 'rock': this.tone(500, 90, 0.5, 0.14, 'triangle'); break;
       case 'crumble': for (let i = 0; i < 5; i++) this.tone(180 - i * 20, 50, 0.13, 0.16, 'square', i * 0.05); break;
+      case 'gather': [392, 494, 587].forEach((f, i) => this.tone(f, f, 0.08, 0.13, 'square', i * 0.07)); break;
+      case 'heave': this.tone(140, 260, 0.2, 0.26, 'triangle'); this.tone(210, 390, 0.2, 0.12, 'sawtooth', 0.02); break;
+      case 'scatter': this.tone(500, 160, 0.3, 0.16, 'triangle'); break;
       case 'full': this.tone(660, 660, 0.09, 0.14); this.tone(880, 880, 0.14, 0.14, 'sine', 0.1); break;
       case 'yawn': this.tone(520, 300, 0.35, 0.22, 'triangle'); this.tone(300, 170, 0.6, 0.24, 'triangle', 0.32); break;
       case 'doze': if (this.gate(k, 60)) this.tone(700, 380, 0.22, 0.08); break;

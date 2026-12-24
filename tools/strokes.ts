@@ -49,9 +49,19 @@ export function draw(path: Pt[], st: Stage, solids: Solid[]): Pt[] | null {
   return smooth(raw, st.ink, solids);
 }
 
-export function play(st: Stage, line: Pt[]): { win: boolean; t: number; why: string; sim: Sim } {
+export interface Skill { yawn?: boolean; graft?: boolean }
+/** skill을 주면 막는 중에도 손을 쓴다: 조원이 모이면 하품하거나, 조원 위로 덧그어 떼어 낸다(보고 움직이는 데 0.6초). */
+export function play(st: Stage, line: Pt[], skill: Skill = {}): { win: boolean; t: number; why: string; sim: Sim } {
   const sim = new Sim(st);
   sim.start(line, length(line));
-  while (sim.phase === 'run') sim.step();
+  while (sim.phase === 'run') {
+    sim.step(); const q = sim.squad;
+    if (skill.yawn && sim.gauge >= 1 && ((q && (q.t > 0.6 || q.phase === 'heave')) || sim.danger < 12)) sim.yawn();
+    if (skill.graft && q && q.phase === 'gather' && Math.abs(q.t - 0.7) < 0.009 && sim.inkLeft >= 24) {
+      const c = q.hooks.slice().sort((a, b) => a.i - b.i).map((h) => ({ x: h.f.b.x, y: h.f.b.y })), raw: Pt[] = [];
+      for (const p of c) { if (!raw.length) { if (!blockedAt(p.x, p.y, st, sim.w.solids, sim.hippo)) raw.push(p); } else if (extend(raw, p, st, sim.w.solids, sim.hippo)) break; }
+      if (raw.length > 1) { const l = smooth(raw, sim.inkLeft, sim.w.solids), n = length(l); if (n >= 14) sim.graft(l, n); }
+    }
+  }
   return { win: sim.phase === 'won', t: sim.t / st.time, why: sim.why, sim };
 }
