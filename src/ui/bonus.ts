@@ -62,7 +62,7 @@ export class BonusView {
   private finish() {
     const s = this.app.save, k = String(this.id), was = s.rooms[k];
     this.raw = []; this.line = []; this.len = 0;
-    this.first = was === undefined; this.record = !this.first && this.room.score > was; s.rooms[k] = Math.max(was || 0, this.room.score); store(s); this.app.dress();
+    this.first = was === undefined; this.record = !this.first && this.room.score > was; s.rooms[k] = Math.max(was || 0, this.room.score); if (this.first) this.app.put(this.id === 1 ? 'pin' : 'crown', true); store(s); this.app.dress();
   }
 
   tick(dt: number) {

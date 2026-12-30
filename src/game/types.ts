@@ -1,7 +1,7 @@
 export interface Pt { x: number; y: number }
 
-export type FishKind = 'red' | 'mini' | 'dash' | 'smart' | 'puff' | 'big';
-export type BlockKind = 'stone' | 'floor' | 'sponge' | 'slime' | 'crumble';
+export type FishKind = 'red' | 'mini' | 'dash' | 'smart' | 'puff' | 'big' | /** 덩굴을 갉는 녀석 */ 'gnaw';
+export type BlockKind = 'stone' | 'floor' | 'sponge' | 'slime' | 'crumble' | /** 하마에게는 폭신하고 덩굴은 닳게 하는 가시 산호 */ 'coral';
 
 export interface Block {
   x: number; y: number; w: number; h: number;
@@ -21,6 +21,9 @@ export interface Crew { size: number; every: number; power: number }
 
 /** 사람이 짠 단계 배치 */
 export interface Layout {
+  /** 처음 만들었을 때의 번호. 물고기 주사위, 틈새꾼과 협동의 세기가 이것을 따르므로, 순서를 바꿔도 놀이가 그대로다 */
+  id: number;
+  /** 협동과 틈새꾼의 세기를 id 대신 이 번호의 단계만큼으로 */ deep?: number;
   name: string;
   tip?: string;
   hippo: Pt;
@@ -45,8 +48,8 @@ export interface Tuned {
   /** 이만큼 이하로 쓰면 잉크 별 */ par: number;
   pearl: Pt;
   /** 별 셋을 모두 받는 선(힌트로도 씀) */ hint: number[];
-  /** 아무렇게나 그은 선의 성공률(%) */ rate: number;
-  /** 모의 플레이어가 깨기까지 걸린 평균 시도 수 */ tries: number;
+  /** 동그라미를 치고 덧긋고 하품할 때 한 번에 깨는 비율(%) */ rate: number;
+  /** 손이 조금 떨려도 힌트를 따라 한 번에 깨는 비율(%) */ firm: number;
   /** 힌트 선만으로는 못 버텨 하품까지 써야 하면 1 */ help?: 1;
 }
 
@@ -57,6 +60,7 @@ export interface Free {
   /** 옆으로 휘어 들어오는 정도(0이면 곧장) */ roam: number;
   /** 틈새꾼 수 */ scouts: number;
   /** 틈새꾼이 노려보는 시간, 달려드는 빠르기 배율, 다시 도는 사이 쉬는 시간 */ stare: number; dive: number; rest: number;
+  /** 덩굴이 끊어지기까지 견디는 힘(클수록 질기다). 0이면 끊어지지 않는다 */ tough: number;
 }
 
 export type Stage = Layout & Tuned & Free & { level: Level; no: number; chapter: number; time: number; yawn: boolean; crew: Crew | null };

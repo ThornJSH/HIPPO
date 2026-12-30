@@ -117,6 +117,7 @@ export function pitch(k: string, v: number, run = 0): number {
   switch (k) {
     case 'draw': return step5(Math.round((1 - v) * 12) - 2);
     case 'thread': return step5(Math.min(12, v - 1));
+    case 'bub': case 'glow': case 'fire': return step5(v % 11);
     case 'catch': return step5(Math.min(12, v - 1));
     case 'star': return step5([0, 2, 5][v] ?? 0);
     case 'doze': return step5(5 - Math.min(9, run));

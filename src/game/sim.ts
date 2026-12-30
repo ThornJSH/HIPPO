@@ -15,6 +15,9 @@ export const LIFT = { force: 1800, speed: 100, min: 3, gather: 1.7, beat: 0.5, b
 export interface Squad { phase: 'gather' | 'heave'; t: number; line: Body; hooks: { i: number; side: number; f: Fish; on: boolean }[]; x: number; y: number; beat: number }
 export const TUNE = { lineMass: 0.02 };
 export const INK_REGEN = 11; // 초당
+/** 끊어지는 덩굴: 같은 자리를 자꾸 물리면 닳고(wear 0~1), 다 닳으면 둘레 half마디씩 끊어져 나간다.
+ *  spread는 한 번 물린 자리가 번지는 폭(칸), max는 한 번에 닳는 상한, heal은 1초에 아무는 양, gnaw와 coral은 갉작이와 가시 산호가 1초에 닳게 하는 양, mend는 덧그으면 새것이 되는 둘레 */
+export const WEAR = { /** 이 세기(빠르기×무게)로 물리면 한 번에 끊어진다. 상한은 max */ bite: 300, spread: 16, max: 0.4, heal: 0.03, half: 3, /** 덩굴에 붙은 녀석마다 1초에 */ nibble: 0.24, gnaw: 0.42, coral: 0.3, mend: 17, frayed: 0.55 };
 const CELL = 10, COLS = 40, ROWS = 72;
 
 export const FISH: Record<FishKind, { r: number; mass: number; speed: number; acc: number; rest: number }> = {
@@ -24,14 +27,15 @@ export const FISH: Record<FishKind, { r: number; mass: number; speed: number; ac
   smart: { r: 9, mass: 0.84, speed: 190, acc: 1100, rest: 0.4 },
   puff: { r: 11, mass: 3.5, speed: 110, acc: 500, rest: 0.4 },
   big: { r: 25, mass: 9, speed: 105, acc: 480, rest: 0.3 },
+  gnaw: { r: 10, mass: 1, speed: 190, acc: 1000, rest: 0.2 },
 };
 
-export interface Fish { kind: FishKind; b: Body; born: number; ph: number; recoil: number; sleep: number; gen: number; spread: number; mode: 0 | 1 | 2; timer: number; dx: number; dy: number; face: number; /** 들어올리기 조원 */ crew: boolean; /** 들린 틈으로 뛰어드는 시간 */ rush: number;
+export interface Fish { kind: FishKind; b: Body; born: number; ph: number; recoil: number; sleep: number; gen: number; spread: number; mode: 0 | 1 | 2; timer: number; dx: number; dy: number; face: number; /** 갉작이가 덩굴에 매달린 시간 */ bite?: number; /** 들어올리기 조원 */ crew: boolean; /** 들린 틈으로 뛰어드는 시간 */ rush: number;
   /** 버티거나 막 깨어나 눈을 부릅뜬 시간 */ perk?: number; /** 마지막으로 버틴 하품의 번호 */ held?: number;
   /** 틈새꾼: 둘레를 돌다가(0) 노려보고(1) 빈틈으로 달려든다(2) */ scout?: Scout }
 export interface Scout { step: 0 | 1 | 2; t: number; gx: number; gy: number; /** 갈 자리까지의 길 지도 */ map: Int16Array; side: number; /** 빈틈이 보이는가(아니면 옆구리를 들이받는다) */ gap: boolean }
 export type Ev =
-  | { t: 'spawn' | 'hit' | 'thud' | 'rock' | 'charge' | 'puff' | 'crumble' | 'yawn' | 'doze' | 'spot' | 'dive' | 'wake' | 'resist' | 'graft' | 'gather' | 'heave' | 'scatter'; x: number; y: number; v: number }
+  | { t: 'spawn' | 'hit' | 'thud' | 'rock' | 'charge' | 'puff' | 'crumble' | 'yawn' | 'doze' | 'spot' | 'dive' | 'wake' | 'resist' | 'graft' | 'gather' | 'heave' | 'scatter' | 'gnaw' | 'fray' | 'snap'; x: number; y: number; v: number }
   | { t: 'win' } | { t: 'lose'; why: Why; x: number; y: number };
 export type Why = 'fish' | 'fall' | 'urchin' | 'jelly' | 'rock';
 
@@ -74,7 +78,7 @@ export class Sim {
 
   constructor(st: Stage) {
     this.st = st;
-    this.rnd = rng(st.no * 7919 + 13);
+    this.rnd = rng(st.id * 7919 + 13);
     this.rocks = (st.rocks || []).slice().sort((a, b) => a.at - b.at);
     const w = this.w, noLine = { pass: (b: Body) => b.tag === 'line' || b.tag === 'log' };
     w.solids.push(
@@ -109,7 +113,7 @@ export class Sim {
     }
     this.queue.sort((a, b) => a.at - b.at);
     { // 틈새꾼은 떼 사이사이에 고르게 섞는다. 덩치 큰 녀석은 빼고, 많아도 절반까지만 시킨다
-      const can = this.queue.filter((q) => q.kind !== 'big' && q.kind !== 'puff'), n = Math.min(st.scouts, Math.ceil(can.length / 2));
+      const can = this.queue.filter((q) => q.kind !== 'big' && q.kind !== 'puff' && q.kind !== 'gnaw'), n = Math.min(st.scouts, Math.ceil(can.length / 2));
       for (let k = 0; k < n; k++) can[Math.floor((k + 0.4) * can.length / n)].scout = true;
     }
   }
@@ -126,29 +130,33 @@ export class Sim {
   start(pts: Pt[], len: number) {
     if (this.phase !== 'ready') return;
     this.used = len;
-    this.lines.push(this.w.add(polyBody('line', pts, LINE_R, TUNE.lineMass, this.lineOpts)));
+    this.lines.push(this.w.add(this.vine(pts)));
     this.phase = 'run';
   }
+
+  /** 덩굴 몸체. wear는 점마다 닳은 정도 */
+  private vine(pts: Pt[], cut: boolean[] = [], wear: number[] = pts.map(() => 0)) { return polyBody('line', pts, LINE_R, TUNE.lineMass, { ...this.lineOpts, data: { wear } }, cut); }
 
   /** 막는 중에 남은 잉크로 덧긋기. 이미 있는 선에 닿으면 접붙어 한 몸이 된다. */
   graft(pts: Pt[], len: number) {
     if (this.phase !== 'run' || pts.length < 2) return;
     this.used += len;
-    let P = pts.slice(), cut: boolean[] = [], mx = 0, my = 0, L = 0, m = 0, moved = false;
+    let P = pts.slice(), cut: boolean[] = [], wear = pts.map(() => 0), mx = 0, my = 0, L = 0, m = 0, moved = false;
     const joined: Body[] = [];
     for (const b of this.lines) {
       if (!touches(b, pts)) continue;
       joined.push(b);
       const off = P.length; cut[off - 1] = true;
       if (this.squad && this.squad.line === b) { moved = true; for (const h of this.squad.hooks) h.i += off; }
-      for (let i = 0; i < b.wp.length; i += 2) P.push({ x: b.wp[i], y: b.wp[i + 1] });
+      for (let i = 0; i < b.wp.length; i += 2) { P.push({ x: b.wp[i], y: b.wp[i + 1] }); wear.push(pts.some((p) => Math.hypot(p.x - b.wp[i], p.y - b.wp[i + 1]) < WEAR.mend) ? 0 : b.data.wear[i / 2]); }
       for (let i = 0; i < b.wp.length / 2; i++) if (b.cut[i]) cut[off + i] = true;
       mx += b.vx * b.mass; my += b.vy * b.mass; m += b.mass; L += b.w / b.ii;
     }
-    const n = polyBody('line', P, LINE_R, TUNE.lineMass, this.lineOpts, cut);
+    const n = this.vine(P, cut, wear);
     if (joined.length) { n.vx = mx / n.mass; n.vy = my / n.mass; n.w = L * n.ii; }
     for (const b of joined) { this.w.remove(b); this.lines.splice(this.lines.indexOf(b), 1); }
     this.lines.push(this.w.add(n));
+    for (const f of this.fish) if (f.kind === 'gnaw' && f.bite && pts.some((p) => Math.hypot(p.x - f.b.x, p.y - f.b.y) < f.b.r + LINE_R + 13)) { f.bite = 0; this.drop(f, true); f.recoil = 1.1; } // 갉작이도 떨어진다
     if (this.squad) { // 덧그은 덩굴에 닿은 조원은 떨어져 나간다
       for (const h of this.squad.hooks) if (pts.some((p) => Math.hypot(p.x - h.f.b.x, p.y - h.f.b.y) < h.f.b.r + LINE_R + 13)) this.drop(h.f, true);
       if (moved) this.squad.line = n;
@@ -157,10 +165,68 @@ export class Sim {
     this.events.push({ t: 'graft', x: joined.length ? pts[0].x : e.x, y: joined.length ? pts[0].y : e.y, v: joined.length });
   }
 
+  // ───── 끊어지는 덩굴
+  /** (x, y) 가까이를 k만큼 닳게 한다. 한 번에 한 자리만 끊어지고, 끊는 일은 물리 계산이 끝난 뒤에 한다 */
+  private chafe(b: Body, x: number, y: number, k: number) {
+    if (!this.st.tough || this.phase !== 'run') return; const w: number[] = b.data.wear, p = b.wp;
+    for (let i = 0; i < w.length; i++) {
+      const d = Math.hypot(p[i * 2] - x, p[i * 2 + 1] - y); if (d >= WEAR.spread) continue; const was = w[i]; w[i] = was + k * (1 - d / WEAR.spread);
+      if (was < WEAR.frayed && w[i] >= WEAR.frayed && this.t > this.frayAt) { this.frayAt = this.t + 0.5; this.events.push({ t: 'fray', x: p[i * 2], y: p[i * 2 + 1], v: 1 }); }
+      if (w[i] >= 1 && !this.torn) this.torn = { b, i };
+    }
+  }
+  private torn: { b: Body; i: number } | null = null; private frayAt = 0;
+  /** 다 닳은 자리를 끊는다. 남은 토막은 서로 닿아 있는 것끼리 한 몸으로 남는다 */
+  private snap(b: Body, i: number) {
+    const w = b.wp, n = w.length / 2, x = w[i * 2], y = w[i * 2 + 1], runs: number[][] = [[]]; let a = i, z = i;
+    while (a > 0 && !b.cut[a - 1] && i - a < WEAR.half) a--; while (z < n - 1 && !b.cut[z] && z - i < WEAR.half) z++;
+    for (let k = 0; k < n; k++) { if (k < a || k > z) runs[runs.length - 1].push(k); if (b.cut[k] || (k >= a && k <= z)) if (runs[runs.length - 1].length) runs.push([]); }
+    const R = (LINE_R * 2 + 4) ** 2, parts = runs.filter((r) => r.length >= 3), home = parts.map((_, k) => k), root = (k: number): number => (home[k] === k ? k : (home[k] = root(home[k])));
+    const near = (p: number[], q: number[]) => p.some((u) => q.some((v) => (w[u * 2] - w[v * 2]) ** 2 + (w[u * 2 + 1] - w[v * 2 + 1]) ** 2 < R));
+    for (let p = 0; p < parts.length; p++) for (let q = p + 1; q < parts.length; q++) if (root(p) !== root(q) && near(parts[p], parts[q])) home[root(q)] = root(p);
+    this.w.remove(b); this.lines.splice(this.lines.indexOf(b), 1);
+    if (this.squad?.line === b) this.squad = this.breakUp();
+    for (let g = 0; g < parts.length; g++) {
+      if (root(g) !== g) continue; const P: Pt[] = [], cut: boolean[] = [], wear: number[] = [];
+      parts.forEach((r, k) => { if (root(k) !== g) return; if (P.length) cut[P.length - 1] = true; for (const u of r) { P.push({ x: w[u * 2], y: w[u * 2 + 1] }); wear.push(Math.min(0.9, b.data.wear[u])); } });
+      const v = this.vine(P, cut, wear); v.vx = b.vx - b.w * (v.y - b.y); v.vy = b.vy + b.w * (v.x - b.x); v.w = b.w; this.lines.push(this.w.add(v));
+    }
+    this.snaps++; this.events.push({ t: 'snap', x, y, v: 1 });
+  }
+  /** 끊어진 횟수 */ snaps = 0;
+  private rub() { // 저절로 아물고, 가시 산호에 닿은 곳은 닳는다
+    const thorns = this.w.solids.filter((s) => s.tag === 'coral');
+    for (const b of this.lines) {
+      const w: number[] = b.data.wear, p = b.wp; for (let i = 0; i < w.length; i++) if (w[i] > 0) w[i] = Math.max(0, w[i] - WEAR.heal * DT);
+      if (this.frame % 3 === 0) for (const s of thorns) { let k = -9; for (let i = 0; i < w.length; i++) if (i - k > 3 && circleVsSolid(p[i * 2], p[i * 2 + 1], LINE_R + 1.5, s)) { k = i; this.chafe(b, p[i * 2], p[i * 2 + 1], WEAR.coral * 3 * DT); } }
+    }
+    if (this.frame % 3 === 1) for (const f of this.fish) { // 덩굴에 붙어서 밀어 대는 녀석은 조금씩 물어뜯는다
+      if (f.sleep > 0 || f.kind === 'gnaw') continue; const R = (f.b.r + LINE_R + 2.5) ** 2; let best = R, L: Body | null = null, k = 0;
+      for (const b of this.lines) { const p = b.wp; if (f.b.x < b.x0 - f.b.r - 3 || f.b.x > b.x1 + f.b.r + 3 || f.b.y < b.y0 - f.b.r - 3 || f.b.y > b.y1 + f.b.r + 3) continue; for (let i = 0; i < p.length; i += 2) { const d = (p[i] - f.b.x) ** 2 + (p[i + 1] - f.b.y) ** 2; if (d < best) { best = d; L = b; k = i; } } }
+      if (L) this.chafe(L, L.wp[k], L.wp[k + 1], WEAR.nibble * (f.kind === 'mini' ? 0.6 : f.kind === 'big' ? 1.5 : 1) * 3 * DT / this.st.tough);
+    }
+    if (this.torn) { const { b, i } = this.torn; this.torn = null; if (this.lines.includes(b)) this.snap(b, i); }
+  }
+  /** 갉작이: 하마 가까운 덩굴에 매달려 갉는다. 매달릴 덩굴이 없으면 false(빨간 녀석처럼 하마에게 간다) */
+  private gnaw(f: Fish): boolean {
+    const b = f.b, h = this.hippo; if (f.recoil > 0.3) return true; let best = 1e9, L: Body | null = null, x = 0, y = 0;
+    for (const l of this.lines) for (let i = 0; i < l.wp.length; i += 2) { const X = l.wp[i], Y = l.wp[i + 1], q = Math.hypot(X - h.x, Y - h.y); if (q > 130) continue; const d = Math.hypot(X - b.x, Y - b.y) + q * 0.5; if (d < best) { best = d; L = l; x = X; y = Y; } }
+    if (!L) { f.bite = 0; return false; }
+    const dx = x - b.x, dy = y - b.y, d = Math.hypot(dx, dy) || 1; f.dx = dx / d; f.dy = dy / d;
+    if (d < b.r + LINE_R + 5) {
+      const was = f.bite || 0; f.bite = was + DT; b.vx += (dx / d * 30 + L.vx - b.vx) * 0.4; b.vy += (dy / d * 30 + L.vy - b.vy) * 0.4;
+      if (f.bite > 0.25) this.chafe(L, x, y, WEAR.gnaw * DT / this.st.tough);
+      if (Math.floor(f.bite / 0.4) !== Math.floor(was / 0.4)) this.events.push({ t: 'gnaw', x, y, v: 1 });
+      return true;
+    }
+    f.bite = 0; const v = Math.min(FISH.gnaw.speed * Math.max(0.85, this.st.speed), 40 + d * 5), p = d < 60 ? { x: dx / d, y: dy / d } : this.aim(f);
+    b.vx += (p.x * v - b.vx) * 0.1; b.vy += (p.y * v - b.vy) * 0.1; return true;
+  }
+
   /** 하마의 하품: 둘레 물고기가 가까울수록 잘 잠들고, 하품은 물고기끼리 옮으며 약해진다. 친구 하품까지 버틴 녀석은 이번에는 다시 졸지 않는다. */
   yawn(): boolean {
     if (this.phase !== 'run' || !this.st.yawn || this.gauge < 1) return false;
-    this.gauge = 0; this.yawning = 0.9; this.yawns++; this.luck = rng(this.st.no * 104729 + this.frame * 7919 + this.yawns);
+    this.gauge = 0; this.yawning = 0.9; this.yawns++; this.luck = rng(this.st.id * 104729 + this.frame * 7919 + this.yawns);
     for (const f of this.fish) {
       const gap = Math.hypot(f.b.x - this.hippo.x, f.b.y - this.hippo.y) - f.b.r - HIPPO_R, far = YAWN_R - HIPPO_R;
       if (gap < far) this.lull(f, 0, gap < 6 ? 9 : YAWN.near + (YAWN.far - YAWN.near) * (gap - 6) / (far - 6));
@@ -177,7 +243,7 @@ export class Sim {
     this.events.push({ t: 'resist', x: f.b.x, y: f.b.y, v: gen });
   }
   private doze(f: Fish, gen: number) {
-    f.crew = false; f.rush = 0; f.perk = 0; if (f.scout) { f.scout.step = 0; f.scout.t = 0; f.scout.gx = -1; }
+    f.crew = false; f.rush = 0; f.perk = 0; f.bite = 0; if (f.scout) { f.scout.step = 0; f.scout.t = 0; f.scout.gx = -1; }
     const [a, b] = f.kind === 'big' ? YAWN.bigSleep : gen ? YAWN.nap : YAWN.sleep; // 저마다 다른 때에 깬다
     f.sleep = a + (b - a) * this.luck(); f.gen = gen; f.spread = 0.28; f.mode = 0; f.timer = 1.2;
     const dx = f.b.x - this.hippo.x, dy = f.b.y - this.hippo.y, d = Math.hypot(dx, dy) || 1, v = f.kind === 'big' ? 90 : 190; // 스르르 밀려난다
@@ -193,7 +259,7 @@ export class Sim {
       if (v > 70 && f.recoil <= 0) {
         f.recoil = f.kind === 'big' ? 0.5 : 0.24;
         if (f.mode === 2) { f.mode = 0; f.timer = 1.6 + this.rnd(); }
-        if (other && other.tag === 'line') this.events.push({ t: 'hit', x, y, v: v * fa.mass });
+        if (other && other.tag === 'line') { this.events.push({ t: 'hit', x, y, v: v * fa.mass }); if (this.st.tough) this.chafe(other, x, y, Math.min(f.kind === 'big' ? WEAR.max * 0.6 : WEAR.max, v * fa.mass / WEAR.bite / this.st.tough)); }
       }
     } else if (!fa && v > 90) this.events.push({ t: 'thud', x, y, v: v * Math.min(a.mass, 10) });
     if (s && s.tag === 'crumble' && a.tag !== 'fish' && !s.data.gone) s.data.gone = this.t + 1.3;
@@ -293,6 +359,7 @@ export class Sim {
       b.r += ((f.mode ? 23 : 11) - b.r) * 0.12;
       b.ii = 1 / (0.5 * b.mass * b.r * b.r);
     }
+    if (f.kind === 'gnaw' && this.gnaw(f)) return;
     if (f.crew) return; // 조원은 crewStep이 움직인다
     f.rush -= DT;
     if (f.scout && this.scout(f, f.scout)) return;
@@ -483,7 +550,7 @@ export class Sim {
     for (const f of this.fish) this.swim(f);
     if (this.st.crew) this.crewStep(this.st.crew.size, this.st.crew.every);
     this.flow();
-    this.w.step(DT);
+    this.w.step(DT); if (this.st.tough) this.rub();
 
     const h = this.hippo;
     let near = 999;

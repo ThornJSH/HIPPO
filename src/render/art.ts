@@ -4,7 +4,8 @@ import { YAWN } from '../game/sim.ts';
 import type { Fish } from '../game/sim.ts';
 import type { Body, Solid } from '../game/physics.ts';
 import { drawWear } from './bonus.ts';
-import type { Wear } from './bonus.ts';
+import { drawBack, drawFront, drawGold } from './party.ts';
+import type { Wear } from './party.ts';
 
 export type Ctx = CanvasRenderingContext2D;
 export const INK = '#12303c';
@@ -40,7 +41,7 @@ export function star(c: Ctx, x: number, y: number, r: number, on: boolean, off =
 // ───────── 물고기
 const COL: Record<FishKind, [string, string, string]> = { // 몸, 배, 지느러미
   red: ['#ee4b3c', '#ffd2b8', '#b9271f'], mini: ['#ff9d2b', '#fff0c2', '#d96a08'], dash: ['#2f86ea', '#cfeaff', '#164fa8'],
-  smart: ['#9b5be0', '#ecd9ff', '#5f2aa3'], puff: ['#f7cf3a', '#fff8d6', '#c98a0c'], big: ['#c2242f', '#f7b9a0', '#7a0f1c'],
+  smart: ['#9b5be0', '#ecd9ff', '#5f2aa3'], puff: ['#f7cf3a', '#fff8d6', '#c98a0c'], big: ['#c2242f', '#f7b9a0', '#7a0f1c'], gnaw: ['#2fa98c', '#e2ffe0', '#14614f'],
 };
 export const fishColor = (k: FishKind) => COL[k][0];
 
@@ -48,7 +49,8 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   const [body, belly, fin] = COL[f.kind], asleep = f.sleep > 0, b = f.b, stir = asleep && f.sleep < YAWN.stir, perk = f.perk || 0;
   const sp = Math.hypot(b.vx, b.vy);
   const sc = f.scout, stare = !asleep && sc?.step === 1, dive = !asleep && sc?.step === 2;
-  let ang = stare || f.crew || f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
+  const bite = !asleep && (f.bite || 0) > 0;
+  let ang = bite || stare || f.crew || f.mode === 1 || f.mode === 2 ? Math.atan2(f.dy, f.dx) : asleep || sp < 25 ? Math.atan2(look.y - y, look.x - x) : Math.atan2(b.vy, b.vx);
   let flip = Math.cos(ang) < 0 ? -1 : 1;
   if (asleep) { flip = f.face; ang = flip < 0 ? Math.PI - 0.15 : 0.15; } else f.face = flip;
   c.save(); c.translate(x, y);
@@ -75,9 +77,10 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
   c.save(); c.clip(); c.fillStyle = belly; c.beginPath(); c.ellipse(0.1, 0.72, 1, 0.55, 0, 0, TAU); c.fill(); c.fillStyle = 'rgba(255,255,255,.28)'; c.beginPath(); c.ellipse(-0.05, -0.62, 0.6, 0.18, 0, 0, TAU); c.fill(); c.restore();
   c.stroke();
   // 입
-  const open = asleep ? 0.05 : f.crew ? 0.3 : f.mode === 2 ? 0.34 : 0.13 + 0.12 * Math.abs(Math.sin(t * 9 + f.ph));
+  const open = asleep ? 0.05 : bite ? 0.12 + 0.3 * Math.abs(Math.sin(t * 17)) : f.crew ? 0.3 : f.mode === 2 ? 0.34 : 0.13 + 0.12 * Math.abs(Math.sin(t * 9 + f.ph));
   c.beginPath(); c.moveTo(1, 0.1 - open * 0.3); c.quadraticCurveTo(0.6, 0.12, 0.34, 0.2); c.quadraticCurveTo(0.62, 0.3 + open, 0.9, 0.24 + open); c.closePath(); c.fillStyle = '#5a1020'; c.fill(); c.stroke();
   if (!asleep) { c.fillStyle = '#fff'; c.beginPath(); for (let i = 0; i < 3; i++) { const q = 0.92 - i * 0.18; c.moveTo(q, 0.1); c.lineTo(q - 0.08, 0.1 + 0.16 + open * 0.3); c.lineTo(q - 0.16, 0.13); } c.fill(); }
+  if (f.kind === 'gnaw') { c.fillStyle = '#fffbe6'; for (const q of [0.96, 0.7]) { rr(c, q - 0.24, 0.02 - open * 0.2, 0.25, 0.44 + open * 0.3, 0.05); c.fill(); c.stroke(); } } // 큼직한 앞니
   // 눈
   const ex = 0.42, ey = -0.22;
   if (stir && Math.sin(t * 16) > 0) { circle(c, ex, ey, 0.25); c.fillStyle = '#fff'; c.fill(); c.stroke(); circle(c, ex + 0.05, ey + 0.09, 0.1); c.fillStyle = INK; c.fill(); c.beginPath(); c.arc(ex, ey, 0.25, Math.PI, 0); c.closePath(); c.fillStyle = body; c.fill(); c.stroke(); } // 반쯤 뜬 눈
@@ -111,15 +114,16 @@ export function drawFish(c: Ctx, f: Fish, x: number, y: number, r: number, t: nu
 // ───────── 하마가 탄 공기 방울
 export function drawHippo(c: Ctx, img: CanvasImageSource, x: number, y: number, r: number, t: number, o: { tilt?: number; danger?: number; yawn?: number; joy?: number; popped?: number; sad?: boolean; wear?: Wear | null }) {
   c.save(); c.translate(x, y);
-  const joy = o.joy || 0, fear = o.danger && o.danger > 0 ? o.danger : 0;
+  const wear = o.wear, joy = o.joy || 0, fear = o.danger && o.danger > 0 ? o.danger : 0;
   const wob = 1 + Math.sin(t * 3) * 0.012;
   if (!o.popped) { const g = c.createRadialGradient(-r * 0.3, -r * 0.4, r * 0.1, 0, 0, r); g.addColorStop(0, 'rgba(255,255,255,.5)'); g.addColorStop(0.7, 'rgba(190,240,255,.28)'); g.addColorStop(1, 'rgba(140,220,250,.5)'); c.fillStyle = g; c.beginPath(); c.ellipse(0, 0, r * wob, r / wob, 0, 0, TAU); c.fill(); }
   c.save();
   c.translate(fear > 0.6 ? Math.sin(t * 60) * 1.1 : 0, joy ? -Math.abs(Math.sin(t * 7)) * r * 0.16 : 0);
   c.rotate((o.tilt || 0) + (joy ? Math.sin(t * 7) * 0.12 : 0));
-  const s = r * 1.86; c.drawImage(img, -s / 2, -s / 2 + r * 0.02, s, s);
-  const k = s / 140;
-  if (o.wear) drawWear(c, k, o.wear);
+  const s = r * 1.86, k = s / 140;
+  if (wear) drawBack(c, k, wear, t);
+  c.drawImage(img, -s / 2, -s / 2 + r * 0.02, s, s);
+  if (wear) { drawWear(c, k, wear); drawFront(c, k, wear); }
   if (o.yawn && o.yawn > 0) { // 하품: 커다란 입
     const q = Math.sin(Math.min(1, o.yawn / 0.9) * Math.PI);
     c.save(); c.translate(-1 * k, -16 * k); c.fillStyle = '#8c2447'; c.strokeStyle = '#7a2a4a'; c.lineWidth = 2.4 * k; c.beginPath(); c.ellipse(0, 6 * k * q, 21 * k, (4 + 24 * q) * k, 0, 0, TAU); c.fill(); c.stroke();
@@ -136,6 +140,7 @@ export function drawHippo(c: Ctx, img: CanvasImageSource, x: number, y: number, 
   c.restore();
   if (!o.popped) {
     c.lineWidth = Math.max(1.4, r * 0.06); c.strokeStyle = fear > 0.6 ? 'rgba(255,140,120,.95)' : 'rgba(255,255,255,.9)'; c.beginPath(); c.ellipse(0, 0, r * wob, r / wob, 0, 0, TAU); c.stroke();
+    if (wear?.gold && fear <= 0.6) drawGold(c, r, wob, t);
     c.lineWidth = r * 0.09; c.lineCap = 'round'; c.strokeStyle = 'rgba(255,255,255,.95)'; c.beginPath(); c.arc(0, 0, r * 0.78, 3.6, 4.35); c.stroke(); c.beginPath(); c.arc(0, 0, r * 0.78, 4.55, 4.65); c.stroke();
   }
   c.restore();
@@ -171,6 +176,16 @@ export function drawVine(c: Ctx, ps: Poly[], grow: number, bad = false) {
   c.restore();
 }
 
+/** 닳은 자리: 누렇게 바래다가, 많이 닳으면 실오라기가 일어나고 빨갛게 깜빡인다 */
+export function drawWorn(c: Ctx, b: Body, x: number, y: number, a: number, t: number) {
+  const w: number[] | undefined = b.data?.wear, p = b.pts!; if (!w) return; const C = Math.cos(a), S = Math.sin(a), X = (i: number) => x + p[i * 2] * C - p[i * 2 + 1] * S, Y = (i: number) => y + p[i * 2] * S + p[i * 2 + 1] * C;
+  c.save(); c.lineCap = 'round';
+  for (let i = 0; i < w.length - 1; i++) { if (b.cut[i]) continue; const k = Math.min(1, (w[i] + w[i + 1]) / 2); if (k < 0.18) continue; c.globalAlpha = Math.min(1, k * 1.25); c.lineWidth = 10; c.strokeStyle = k > 0.72 && Math.sin(t * 22) > 0 ? '#ff5a3c' : k > 0.45 ? '#d9822b' : '#e6c23f'; c.beginPath(); c.moveTo(X(i), Y(i)); c.lineTo(X(i + 1), Y(i + 1)); c.stroke(); }
+  c.lineWidth = 1.9; c.strokeStyle = '#7a3d10';
+  for (let i = 1; i < w.length - 1; i++) { if (w[i] < 0.5 || b.cut[i] || b.cut[i - 1]) continue; c.globalAlpha = 1; const n = Math.atan2(Y(i + 1) - Y(i - 1), X(i + 1) - X(i - 1)); c.beginPath(); for (const d of [-1, 1]) { const q = n + d * (1.1 + 0.5 * Math.sin(i * 7)), l = 6 + 7 * w[i]; c.moveTo(X(i), Y(i)); c.lineTo(X(i) + Math.cos(q) * l, Y(i) + Math.sin(q) * l); } c.stroke(); }
+  c.restore();
+}
+
 // ───────── 지형
 export function drawSolid(c: Ctx, s: Solid, x: number, y: number, a: number, t: number, left: number) {
   const w = s.hw * 2, h = s.hh * 2, kind = s.tag;
@@ -193,6 +208,13 @@ export function drawSolid(c: Ctx, s: Solid, x: number, y: number, a: number, t: 
     c.restore(); return;
   }
   c.rotate(a);
+  if (kind === 'coral') { // 가시 산호: 둘레에 뾰족한 가지가 돋아 있다
+    const X = -s.hw, Y = -s.hh, tip = (x0: number, y0: number, n: number, i: number) => { const l = 7 + (i * 5) % 4; c.moveTo(x0 - Math.sin(n) * 5, y0 + Math.cos(n) * 5); c.lineTo(x0 + Math.cos(n) * l, y0 + Math.sin(n) * l); c.lineTo(x0 + Math.sin(n) * 5, y0 - Math.cos(n) * 5); };
+    c.beginPath(); const nx = Math.max(2, Math.round(w / 12)), ny = Math.max(1, Math.round(h / 12)); for (let i = 0; i < nx; i++) { const q = X + w * (i + 0.5) / nx; tip(q, Y, -Math.PI / 2, i); tip(q, -Y, Math.PI / 2, i + 1); } for (let i = 0; i < ny; i++) { const q = Y + h * (i + 0.5) / ny; tip(X, q, Math.PI, i); tip(-X, q, 0, i + 2); }
+    c.fillStyle = '#ffd2e0'; c.fill(); c.lineWidth = 2; c.strokeStyle = '#7b1f4a'; c.stroke(); const g = c.createLinearGradient(0, Y, 0, -Y); g.addColorStop(0, '#ff7fa6'); g.addColorStop(1, '#b8367a'); rr(c, X, Y, w, h, Math.min(9, h / 2)); c.fillStyle = g; c.fill(); c.lineWidth = 2.6; c.strokeStyle = INK; c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.35)'; for (let i = 0; i < w * h / 260; i++) { circle(c, X + 6 + (i * 31.7) % Math.max(1, w - 12), Y + 5 + (i * 17.9) % Math.max(1, h - 10), 1.8 + i % 2); c.fill(); }
+    if (s.spin) { circle(c, 0, 0, Math.min(7, s.hh - 1)); c.fillStyle = '#ffc933'; c.fill(); c.lineWidth = 2; c.stroke(); } c.restore(); return;
+  }
   if (kind === 'crumble' && s.data.gone) c.translate(Math.sin(t * 70) * 1.8, 0);
   const X = -s.hw, Y = -s.hh, steep = Math.abs(Math.sin(a)) > 0.8;
   const base = { stone: ['#8fa1ad', '#6d808e'], floor: ['#8fa1ad', '#60727f'], sponge: ['#ffb3d1', '#ff86b6'], slime: ['#8fa1ad', '#6d808e'], crumble: ['#c9b08a', '#a58a62'] }[kind as string] || ['#8fa1ad', '#6d808e'];

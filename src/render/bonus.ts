@@ -98,9 +98,8 @@ export function drawFallStar(c: Ctx, x: number, y: number, r: number, a: number,
   void t;
 }
 
-// ───────── 하마의 장식: 숨은 방에서 받는다. 좌표는 하마 그림(140칸)의 가운데 기준, k는 배율
-export interface Wear { pin: boolean; crown: boolean }
-export function drawWear(c: Ctx, k: number, w: Wear) {
+// ───────── 하마의 장식 가운데 숨은 방에서 받는 둘(나머지는 render/party.ts). 좌표는 하마 그림(140칸)의 가운데 기준, k는 배율
+export function drawWear(c: Ctx, k: number, w: { pin?: boolean; crown?: boolean }) {
   if (w.crown) { // 별 왕관
     c.save(); c.translate(-1 * k, -56 * k); c.scale(k, k); c.lineJoin = 'round'; c.beginPath(); c.moveTo(-21, 7); c.lineTo(-23, -8); c.lineTo(-11, 0); c.lineTo(0, -13); c.lineTo(11, 0); c.lineTo(23, -8); c.lineTo(21, 7); c.quadraticCurveTo(0, 12, -21, 7); c.closePath(); c.fillStyle = '#ffd84a'; c.fill(); c.lineWidth = 2.4; c.strokeStyle = '#a8560a'; c.stroke();
     star(c, 0, -14, 7.5, true); for (const d of [-1, 1]) { circle(c, d * 22.5, -9, 3); c.fillStyle = '#ff93c2'; c.fill(); c.lineWidth = 1.4; c.stroke(); } c.restore();

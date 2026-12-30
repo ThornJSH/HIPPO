@@ -29,7 +29,7 @@ fire('pointerdown', 200 * s, (vh * 0.7 + 30) * s); fire('pointerup', 200 * s, (v
 const h = makeStage(0).hint; fire('pointerdown', h[0] * s, (h[1] + oy) * s); fire('pointerdown', 10, 10, 2); // 둘째 손가락은 무시돼야 한다
 for (let i = 2; i < h.length; i += 2) { fire('pointermove', h[i] * s, (h[i + 1] + oy) * s); fire('pointermove', 5, 5, 2); go(0.03); }
 fire('pointerup', h[h.length - 2] * s, (h[h.length - 1] + oy) * s); go(11);
-const save = JSON.parse(store['save-baby-hippo.v2'] || '{}'), t0 = performance.now(); go(5); const ms = (performance.now() - t0) / 300;
+const save = JSON.parse(store['save-baby-hippo.v3'] || '{}'), t0 = performance.now(); go(5); const ms = (performance.now() - t0) / 300;
 writeFileSync(process.argv[2] || '/tmp/smoke.png', cv.toBuffer('image/png'));
 console.log('1단계 별 기록:', save.stars, '다음 단계:', save.last, `한 장면 ${ms.toFixed(1)}ms(그림판 기준)`);
 if (save.stars?.[1] !== 7) process.exit(1);

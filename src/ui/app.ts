@@ -7,7 +7,7 @@ import type { FishKind, Level, Pt, Stage } from '../game/types.ts';
 import { circle, drawFish, drawHippo, FONT, INK, rr, star, txt } from '../render/art.ts';
 import type { Ctx, Images } from '../render/art.ts';
 import { Scene } from '../render/scene.ts';
-import { best, count, starsOf, store } from '../save.ts';
+import { best, count, feats, starsOf, store } from '../save.ts';
 import type { Save } from '../save.ts';
 import { CALM } from '../audio.ts';
 import type { Mood, Sound } from '../audio.ts';
@@ -18,8 +18,15 @@ import { roomOpen } from '../game/bonus.ts';
 import type { RoomId } from '../game/bonus.ts';
 import { drawClam, twinkle } from '../render/bonus.ts';
 import { BonusView } from './bonus.ts';
+import { GIFTS, PARTIES } from '../game/party.ts';
+import type { Gift, PartyId } from '../game/party.ts';
+import { drawBox } from '../render/party.ts';
+import type { Wear } from '../render/party.ts';
+import { PartyView } from './party.ts';
+import { ClosetView } from './closet.ts';
+import { advise, follow } from '../game/coach.ts';
 
-type Screen = 'title' | 'map' | 'play' | 'bonus' | 'listen';
+type Screen = 'title' | 'map' | 'play' | 'bonus' | 'party' | 'closet' | 'listen';
 interface Btn { x: number; y: number; w: number; h: number; id: string; fn: () => void }
 export interface Host { sound: Pick<Sound, 'play' | 'on' | 'music' | 'unlock' | 'theme' | 'feel'>; buzz: (ms: number | number[]) => void; make: (w: number, h: number) => HTMLCanvasElement; test?: boolean }
 
@@ -51,6 +58,9 @@ export class App {
   private intro = 0; private winT = 0; private loseT = 0; private hint = false; private slow = 1;
   private bits = 0; private wasFull = false; private deny = 0; private lastTick = 0; private starSnd = 0;
   /** 숨은 방 */ bonus: BonusView | null = null;
+  /** 10단계마다의 잔치 */ party: PartyView | null = null; /** 옷장 */ closet = new ClosetView(this);
+  /** 힌트를 보고 시작했으면 막는 동안 덧그을 곳도 알려 준다 */ private guided = false; private guide: Pt[] | null = null; private guideAt = 0;
+  /** 끊어지는 덩굴 안내를 띄운 횟수, 지금 띄운 말과 때 */ private news: Record<string, number> = {}; private flash: { s: string; at: number } | null = null;
   /** 소리 들어 보기(시험판에만) */ listen: ListenView | null = null;
   /** 틈새꾼 안내를 띄운 횟수와 때 */ private told = 0; private warn = 0;
   private fear = 0; private scared = false; private snoreAt = 0;
@@ -60,7 +70,7 @@ export class App {
   constructor(c: Ctx, img: Images, save: Save, host: Host) {
     this.c = c; this.img = img; this.save = save; this.host = host; this.scene = new Scene(img, host.make);
     host.sound.on = save.sound; host.sound.music = save.music;
-    const ks: FishKind[] = ['red', 'mini', 'dash', 'smart', 'puff', 'red', 'mini'];
+    const ks: FishKind[] = ['red', 'mini', 'dash', 'smart', 'puff', 'gnaw', 'mini'];
     this.swim = ks.map((kind, i) => ({ y: 0.1 + i * 0.13, v: (i % 2 ? -1 : 1) * (34 + i * 7), f: { kind, b: { x: (i * 131) % 440, y: 0, vx: i % 2 ? -60 : 60, vy: 0 } as any, born: 0, ph: i * 1.7, recoil: 0, sleep: 0, gen: 0, spread: 0, mode: 0, timer: 0, dx: 1, dy: 0, face: 1, crew: false, rush: 0 } }));
     this.chapter = Math.floor((Math.min(save.last, STAGE_COUNT) - 1) / 10);
     this.no = Math.min(save.last, STAGE_COUNT);
@@ -83,20 +93,30 @@ export class App {
   private load(no: number) {
     this.no = no; this.st = makeStage(no - 1, {}, this.save.level); this.sim = new Sim(this.st); this.scene.reset(); this.scene.remember(this.sim);
     this.raw = []; this.line = []; this.lineLen = 0; this.bad = false; this.acc = 0; this.pearl = 0; this.gotPearl = false;
-    this.fear = 0; this.scared = false; this.snoreAt = 1.2; this.winT = this.loseT = 0; this.hint = false; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
+    this.fear = 0; this.scared = false; this.snoreAt = 1.2; this.winT = this.loseT = 0; this.hint = false; this.guided = false; this.guide = null; this.guideAt = 0; this.flash = null; this.wasFull = false; this.bits = 0; this.slow = 1; this.starSnd = 0; this.lastTick = 0;
   }
   play(no: number) { this.load(no); this.intro = 0; this.screen = 'play'; this.hint = no === 1 && !best(this.save)[1]; /* 처음이면 따라 긋게 */ this.save.last = no; store(this.save); }
   // ───── 숨은 방: 조건을 채우면 다음 단계로 가는 길에 한 번 저절로 열리고, 그 뒤로는 3장의 조개와 첫 화면의 별로 들어간다
-  isOpen(id: RoomId) { return roomOpen(id, best(this.save)) || this.save.rooms[id] !== undefined; }
+  isOpen(id: RoomId) { return roomOpen(id, feats(this.save)) || this.save.rooms[id] !== undefined; }
   enter(id: RoomId, after: () => void) { this.bonus = new BonusView(this, id, after); this.screen = 'bonus'; this.down = null; }
   private visit(id: RoomId, after: () => void) { this.save.seen['room' + id] = 1; store(this.save); this.enter(id, after); }
-  /** 새로 열린 방이 있으면 들렀다 간다 */
+  /** 아직 선물을 받지 않은 잔치가 있으면 그리로, 새로 열린 숨은 방이 있으면 들렀다 간다. 한 번에 하나씩만, 잔치가 먼저다 */
   private detour(go: () => void) {
-    const id = ([1, 2] as RoomId[]).find((i) => roomOpen(i, best(this.save)) && !this.save.seen['room' + i]);
+    const p = this.waiting; if (p) { this.feast(p, go); return; }
+    const id = ([1, 2] as RoomId[]).find((i) => roomOpen(i, feats(this.save)) && !this.save.seen['room' + i]);
     if (id) this.visit(id, go); else go();
   }
-  /** 받은 장식을 입힌다 */
-  dress() { const r = this.save.rooms, on = this.save.wear; this.scene.wear = on && (r[1] !== undefined || r[2] !== undefined) ? { pin: r[1] !== undefined, crown: r[2] !== undefined } : null; }
+  // ───── 잔치와 옷장
+  private reached(id: PartyId) { return !!(best(this.save)[id * 10] & 1) || !!this.save.party[id]; }
+  /** 선물을 받으러 갈 수 있는 첫 잔치 */
+  get waiting() { return ([1, 2, 3, 4, 5] as PartyId[]).find((i) => this.reached(i) && !this.save.party[i]); }
+  feast(id: PartyId, after: () => void) { this.party = new PartyView(this, id, after); this.screen = 'party'; this.down = null; }
+  owns(g: Gift) { const s = this.save; return g === 'pin' ? s.rooms[1] !== undefined : g === 'crown' ? s.rooms[2] !== undefined : !!s.party[([1, 2, 3, 4, 5] as PartyId[]).find((i) => PARTIES[i].gift === g)!]; }
+  /** 달거나 벗는다. 같은 자리의 다른 장식은 벗는다 */
+  put(g: Gift, on: boolean) { const off = this.save.off; if (!on) off[g] = 1; else { delete off[g]; for (const k of Object.keys(GIFTS) as Gift[]) if (k !== g && GIFTS[k].slot === GIFTS[g].slot && this.owns(k)) off[k] = 1; } this.dress(); }
+  save_() { store(this.save); }
+  /** 받은 장식 가운데 벗어 두지 않은 것을 입힌다 */
+  dress() { const w: Wear = {}, used = new Set<string>(); for (const k of (Object.keys(GIFTS) as Gift[]).reverse()) if (this.owns(k) && !this.save.off[k] && !used.has(GIFTS[k].slot)) { w[k] = true; used.add(GIFTS[k].slot); } this.scene.wear = Object.keys(w).length ? w : null; }
   get dragging() { return !!this.down && this.down.moved; }
   retry(hint = false) { const it = this.intro; this.load(this.no); this.intro = Math.max(it, 1.6); this.hint = hint; }
 
@@ -110,14 +130,16 @@ export class App {
       this.down = { x: px, y: py, at: this.t, btn: b, moved: false };
       if (!b && this.screen === 'play') this.pen(this.toStage(px, py), true);
       if (!b && this.screen === 'bonus') this.bonus!.pen(this.toStage(px, py), true);
+      if (!b && this.screen === 'party') this.party!.pen(this.toStage(px, py), true);
       return;
     }
     if (!this.down) return;
     if (Math.hypot(px - this.down.x, py - this.down.y) > 9) this.down.moved = true;
-    if (type === 'move') { if (!this.down.btn && this.screen === 'bonus') this.bonus!.pen(this.toStage(px, py), false); if (!this.down.btn && this.screen === 'play') this.pen(this.toStage(px, py), false); return; }
+    if (type === 'move') { if (!this.down.btn && this.screen === 'party') this.party!.pen(this.toStage(px, py), false); if (!this.down.btn && this.screen === 'bonus') this.bonus!.pen(this.toStage(px, py), false); if (!this.down.btn && this.screen === 'play') this.pen(this.toStage(px, py), false); return; }
     const d = this.down; this.down = null;
     this.host.sound.unlock(); // 휴대폰은 손을 뗄 때 소리가 풀린다
     if (this.screen === 'bonus' && !d.btn) { this.bonus!.release(type === 'up' && !d.moved && this.t - d.at < 0.35); return; }
+    if (this.screen === 'party' && !d.btn) { this.party!.release(); return; }
     if (type === 'cancel') { this.commit(); return; }
     if (d.btn) { const q = d.btn; if (u.x >= q.x - 12 && u.x <= q.x + q.w + 12 && u.y >= q.y - 12 && u.y <= q.y + q.h + 12) { if (!q.id.startsWith('fx')) this.host.sound.play('tap'); q.fn(); } return; }
     if (this.screen === 'map') { const dx = (px - d.x) / this.s; if (Math.abs(dx) > 50) this.page(dx < 0 ? 1 : -1); return; }
@@ -156,12 +178,14 @@ export class App {
     this.raw = []; this.line = []; this.lineLen = 0; this.bad = false;
     if (sim.phase === 'ready') {
       if (l.length < 2 || len < MIN_LEN) return;
-      sim.start(l, len); this.hint = false; this.host.sound.play('set'); this.host.buzz(12);
-    } else if (sim.phase === 'run' && l.length >= 2 && len >= 14) { sim.graft(l, len); this.host.buzz(12); } else return;
+      sim.start(l, len); this.guided = this.hint; this.hint = false; this.host.sound.play('set'); this.host.buzz(12);
+    } else if (sim.phase === 'run' && l.length >= 2 && len >= 14) { sim.graft(l, len); this.guide = null; this.guideAt = sim.t + 0.35; this.host.buzz(12); } else return;
     if (!this.gotPearl && this.onPearl(l)) { this.gotPearl = true; this.pearl = 0.01; this.host.sound.play('pearl'); this.scene.say(this.st.pearl.x, this.st.pearl.y - 20, '진주!', '#ffe3f4'); }
   }
   key(k: string) {
     if (this.screen === 'listen') { if (k === 'Escape') this.screen = 'title'; return; }
+    if (this.screen === 'closet') { if (k === 'Escape') this.screen = 'title'; return; }
+    if (this.screen === 'party') { if (k === 'Escape' || (k === 'Enter' && this.party!.endT > 1.5)) this.party!.after(); return; }
     if (this.screen === 'bonus') { if (k === ' ') this.bonus!.yawn(); if (k === 'Escape') this.bonus!.after(); if (k === 'Enter' && this.bonus!.endT > 1.4) this.bonus!.after(); return; }
     if (this.screen === 'play') {
       if (k === 'r' || k === 'R') this.retry();
@@ -177,6 +201,7 @@ export class App {
   tick(dtReal: number) {
     const dt = Math.min(0.05, dtReal); this.t += dt; this.deny -= dt; this.score(dt);
     if (this.screen === 'bonus') { this.bonus!.tick(dt); return; }
+    if (this.screen === 'party') { this.party!.tick(dt); return; }
     if (this.screen !== 'play') return;
     const sim = this.sim; this.intro += dt;
     const want = this.grafting ? 0.14 : this.loseT > 0 && this.loseT < 0.5 ? 0.25 : 1;
@@ -190,6 +215,8 @@ export class App {
         this.scene.events(sim); sim.events.length = 0;
       }
       if (n > 4) this.acc = 0;
+      if (this.guided && sim.phase === 'run' && sim.t >= this.guideAt && !this.grafting) { this.guideAt = sim.t + 0.25; const a = sim.inkLeft > 40 ? advise(sim) : null; this.guide = a && follow(a.path, this.st, sim.w.solids, sim.inkLeft, 14, sim.hippo); }
+      if (sim.phase !== 'run') this.guide = null;
     }
     if (this.pearl > 0) this.pearl += dt * 2.5;
     if (sim.phase === 'run') {
@@ -209,6 +236,7 @@ export class App {
   private score(dt: number) {
     const S = this.host.sound, sim = this.sim, m: Mood = { ...CALM }; let id: ThemeId = 'title';
     if (this.screen === 'listen') { this.listen!.score(); return; }
+    if (this.screen === 'party' || this.screen === 'closet') { S.theme('kelp'); S.feel(m); return; }
     if (this.screen === 'bonus') { const b = this.bonus!; id = b.id === 1 ? 'gems' : 'stars'; m.hush = b.room.done; m.sleepy = b.room.yawning > 0.1; m.lost = b.at < 1.1; } // 문이 열릴 때는 문소리만
     else if (this.screen === 'play') {
       id = CHAPTER_THEME[this.st.chapter]; const run = sim.phase === 'run', hot = !run ? 0 : sim.left <= 3 || sim.danger < 16 ? 1 : sim.danger < 34 ? 0.55 : 0;
@@ -225,8 +253,11 @@ export class App {
       if (e.t === 'win') { S.play('win'); this.host.buzz([20, 40, 20]); }
       else if (e.t === 'lose') { S.play('pop'); this.host.buzz(120); }
       else S.play(e.t, e.v);
+      if (e.t === 'fray') this.tell('fray', '덩굴이 해졌어요! 그 위로 덧그어요'); else if (e.t === 'snap') { this.tell('snap', '끊어졌어요! 벌어진 틈을 이어 그어요'); this.host.buzz(40); } else if (e.t === 'gnaw') this.tell('gnaw', '갉작이가 매달렸어요! 하품하거나 덧그어 떼요');
     }
   }
+  /** 처음 몇 번만 알려 준다 */
+  private tell(k: string, s: string) { if (this.flash && this.sim.t - this.flash.at < 1.8 || (this.news[k] || 0) >= 3) return; this.news[k] = (this.news[k] || 0) + 1; this.flash = { s, at: this.sim.t }; }
   private finish() {
     this.bits = 1 | (this.sim.used <= this.st.par + 0.5 ? 2 : 0) | (this.gotPearl ? 4 : 0);
     const k = String(this.no); this.stars[k] = (this.stars[k] || 0) | this.bits;
@@ -238,10 +269,10 @@ export class App {
     const c = this.c, k = this.dpr * this.s;
     this.btns = [];
     c.setTransform(k, 0, 0, k, 0, 0);
-    const W = this.sw / this.s, ch = this.screen === 'play' ? this.st.chapter : this.screen === 'map' ? this.chapter : this.screen === 'bonus' ? 4 + this.bonus!.id : 0;
+    const W = this.sw / this.s, ch = this.screen === 'play' ? this.st.chapter : this.screen === 'map' ? this.chapter : this.screen === 'bonus' ? 4 + this.bonus!.id : this.screen === 'party' ? this.party!.id - 1 : 0;
     this.scene.background(c, W, this.vh, ch, this.t);
     c.translate(this.ox, 0);
-    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else if (this.screen === 'bonus') this.bonus!.draw(W); else if (this.screen === 'listen') this.listen!.draw(); else this.stage(W);
+    if (this.screen === 'title') this.title(); else if (this.screen === 'map') this.map(); else if (this.screen === 'bonus') this.bonus!.draw(W); else if (this.screen === 'party') this.party!.draw(); else if (this.screen === 'closet') this.closet.draw(); else if (this.screen === 'listen') this.listen!.draw(); else this.stage(W);
     const q = this.toast; if (q && this.screen !== 'play') { const u = this.t - q.at; if (u > 1.6) this.toast = null; else txt(c, q.s, q.x, q.y - Math.min(8, u * 40), 17, '#fff', { stroke: INK, sw: 6, alpha: Math.min(1, (1.6 - u) * 3) }); }
   }
 
@@ -274,17 +305,19 @@ export class App {
 
   private title() {
     const c = this.c, h = this.vh, t = this.t, top = h * 0.13;
-    for (const q of this.swim) { const X = ((q.f.b.x + q.v * t) % 480 + 480) % 480 - 40; q.f.b.vx = q.v; drawFish(c, q.f, X, h * (0.1 + q.y * 0.8), { red: 15, mini: 10, dash: 16, smart: 15, puff: 15, big: 30 }[q.f.kind], t, { x: X + q.v, y: 0 }); }
+    for (const q of this.swim) { const X = ((q.f.b.x + q.v * t) % 480 + 480) % 480 - 40; q.f.b.vx = q.v; drawFish(c, q.f, X, h * (0.1 + q.y * 0.8), { red: 15, mini: 10, dash: 16, smart: 15, puff: 15, big: 30, gnaw: 15 }[q.f.kind], t, { x: X + q.v, y: 0 }); }
     txt(c, '아기 하마', 200, top, 58, '#fff', { stroke: INK, sw: 13 }); txt(c, '구하기', 200, top + 62, 58, '#ffd84a', { stroke: INK, sw: 13 });
     const R = Math.min(96, h * 0.122), hy = h * 0.445;
     drawHippo(c, this.img.hippo, 200, hy + Math.sin(t * 1.6) * 6, R, t, { tilt: Math.sin(t * 1.1) * 0.06, yawn: t % 7 > 5.9 ? 0.9 - (t % 7 - 5.95) : 0, wear: this.scene.wear });
-    if (Object.keys(this.save.rooms).length) this.btns.push({ id: 'dress', x: 124, y: hy - R + 10, w: 152, h: R * 2 - 24, fn: () => { this.save.wear = !this.save.wear; store(this.save); this.dress(); } }); // 하마를 누르면 장식을 벗고 쓴다
+    if (Object.keys(this.save.rooms).length || Object.keys(this.save.party).length) { this.btns.push({ id: 'dress', x: 124, y: hy - R + 10, w: 152, h: R * 2 - 24, fn: () => { this.screen = 'closet'; } }); this.pill(302, hy - 17, 84, 34, 'rgba(18,48,60,.78)'); c.lineWidth = 2.2; c.strokeStyle = INK; c.stroke(); txt(c, '옷장', 352, hy + 1, 18, '#fff'); drawBox(c, 322, hy + 1, 9, 0, false); this.addBtn('closet', 298, hy - 22, 92, 44, () => { this.screen = 'closet'; }); } // 하마나 옷장 단추를 누르면 장식을 고른다
     const y = h * 0.7, n = this.save.last, fresh = !Object.keys(best(this.save)).length;
     this.levels(70, y - 68, 260); txt(c, LEVELS[this.save.level].note, 200, y - 18, 16, '#fff', { stroke: INK, sw: 5 });
     this.button('go', 70, y, 260, 60, fresh ? '시작하기' : `${n}단계 이어하기`, ['#ff6f8f', '#b3294f'], () => this.detour(() => this.play(n)), 27);
     this.button('map', 70, y + 78, 260, 50, '단계 고르기', ['#2fb5d8', '#12708f'], () => { this.screen = 'map'; }, 22);
     this.gateStar(152, y + 160, 12); txt(c, `${this.total} / ${STAGE_COUNT * 3}`, 176, y + 161, 20, '#fff', { align: 'left', stroke: INK, sw: 5 });
+    { const p = this.save.past[this.save.level], n = Object.keys(p).reduce((a, k) => a + count(p[k]), 0); if (n) txt(c, `옛 단계 별 +${n}`, 268, y + 162, 15, '#ffe9a8', { align: 'left', stroke: INK, sw: 4 }); }
     if (this.host.test) ([1, 2] as RoomId[]).forEach((id) => { const X = id === 1 ? 14 : 204, Y = Math.min(h - 38, y + 186); this.pill(X, Y, 182, 30, 'rgba(18,48,60,.72)'); txt(c, `숨은 방 ${id} 들어가기 (시험용)`, X + 91, Y + 16, 14, '#fff', { max: 168 }); this.btns.push({ id: 'test' + id, x: X, y: Y - 5, w: 182, h: 40, fn: () => this.enter(id, () => { this.screen = 'title'; }) }); });
+    if (this.host.test) { const tall = h > 760; ([1, 2, 3, 4, 5] as PartyId[]).forEach((id) => { const X = tall ? 14 + (id - 1) * 56 : 8, Y = tall ? 48 : h * 0.33 + (id - 1) * 34; this.pill(X, Y, 52, 26, 'rgba(18,48,60,.72)'); txt(c, `잔치 ${id}`, X + 26, Y + 14, 14, '#fff'); this.addBtn('feast' + id, X, Y - 2, 52, 32, () => this.feast(id, () => { this.screen = 'title'; })); }); }
     if (this.host.test) { this.pill(14, 15, 150, 30, 'rgba(18,48,60,.72)'); txt(c, '소리 들어 보기 (시험용)', 89, 31, 14, '#fff', { max: 138 }); this.btns.push({ id: 'listen', x: 14, y: 10, w: 150, h: 40, fn: () => { this.listen = new ListenView(this); this.screen = 'listen'; } }); }
     this.soundIcons(372, 30);
   }
@@ -311,6 +344,13 @@ export class App {
     this.btns.push({ id: 'clam', x: x - 28, y: y - 30, w: 56, h: 56, fn: () => { if (on) this.visit(1, () => { this.chapter = 2; this.screen = 'map'; }); else this.toast = { s: '조개가 꼭 닫혀 있어요', x: 300, y: y - 34, at: t }; } });
   }
 
+  /** 장 끝의 선물 상자: 대왕 단계를 지키면 열리고, 그 뒤로는 언제든 다시 놀 수 있다 */
+  private parcel(id: PartyId, x: number, y: number) {
+    const c = this.c, t = this.t, on = this.reached(id), got = !!this.save.party[id], hop = on && !got ? Math.abs(Math.sin(t * 5)) * 7 : 0; if (on && !got) { circle(c, x, y - 2, 27 + Math.sin(t * 5) * 3); c.fillStyle = 'rgba(255,240,160,.5)'; c.fill(); }
+    drawBox(c, x, y - hop, 16, got ? 0.8 : 0, !on); if (on && Math.sin(t * 3) > 0.6) twinkle(c, x + 13, y - 19 - hop, 7);
+    this.addBtn('parcel', x - 26, y - 28, 52, 54, () => { if (on) this.feast(id, () => { this.chapter = id - 1; this.screen = 'map'; }); else this.toast = { s: `${id * 10}단계를 지키면 선물이 있어요`, x: 200, y: y + 48, at: t }; });
+  }
+
   private map() {
     const c = this.c, h = this.vh, ch = this.chapter, un = this.unlocked;
     this.icon('back', 28, 32, 'back', () => { this.screen = 'title'; });
@@ -321,6 +361,7 @@ export class App {
     const y0 = 150, gap = (h - y0 - 84) / 9, pos = (i: number) => ({ x: 200 + Math.sin(i * 1.05 + 0.5) * 118, y: y0 + (9 - i) * gap });
     c.save(); c.lineCap = 'round'; c.lineJoin = 'round'; for (const [w, col] of [[15, 'rgba(18,48,60,.5)'], [8, 'rgba(255,255,255,.75)']] as [number, string][]) { c.lineWidth = w; c.strokeStyle = col; if (w === 8) c.setLineDash([1, 15]); c.beginPath(); for (let i = 0; i <= 36; i++) { const p = pos(i / 4); c.lineTo(p.x, p.y); } c.stroke(); } c.restore();
     if (ch === 2) this.clam(350, y0 + gap * 0.25);
+    this.parcel((ch + 1) as PartyId, pos(9).x - 62, pos(9).y);
     for (let i = 0; i < 10; i++) {
       const no = ch * 10 + i + 1, p = pos(i), open = no <= un, bits = this.stars[no] || 0, boss = i === 9, r = boss ? 27 : 23, now = no === Math.min(un, this.save.last);
       if (now) { circle(c, p.x, p.y, r + 6 + Math.sin(this.t * 4) * 2); c.fillStyle = 'rgba(255,255,255,.55)'; c.fill(); }
@@ -346,7 +387,7 @@ export class App {
       c.save(); c.lineWidth = 2; c.setLineDash([5, 6]); c.strokeStyle = this.bad ? 'rgba(255,90,70,.95)' : 'rgba(255,255,255,.4)';
       for (const n of this.st.nests) { circle(c, n.x, n.y, 50); c.stroke(); } circle(c, this.st.hippo.x, this.st.hippo.y, 36); c.stroke(); c.restore();
     }
-    this.scene.draw(c, sim, k, t, { pearl: this.pearl, loseT: this.loseT, winT: this.winT, hint: this.hint && sim.phase === 'ready' ? 1 : 0, preview: this.line.length > 1 ? { p: this.line, bad: this.bad } : null });
+    this.scene.draw(c, sim, k, t, { pearl: this.pearl, loseT: this.loseT, winT: this.winT, hint: this.hint && sim.phase === 'ready' ? 1 : 0, guide: this.guide, preview: this.line.length > 1 ? { p: this.line, bad: this.bad } : null });
     c.restore();
     if (this.ox > 2) for (const [x, w] of [[-this.ox, this.ox], [400, this.ox]]) { c.fillStyle = 'rgba(8,26,40,.42)'; c.fillRect(x, 0, w, this.vh); c.fillStyle = 'rgba(255,255,255,.35)'; c.fillRect(x < 0 ? -2 : 400, 0, 2, this.vh); } // PC에서는 놀이판 양옆을 가라앉힌다
     if (this.grafting) { c.fillStyle = 'rgba(40,20,90,.22)'; c.fillRect(-this.ox, 0, W, this.vh); txt(c, '느린 화면! 덧그리는 중', 200, this.oy + 100, 21, '#fff', { stroke: INK, sw: 6 }); }
@@ -392,7 +433,7 @@ export class App {
     // 안내, 힌트, 하품
     const bot = this.oy + 700 > this.vh - 4 ? this.vh : Math.min(this.vh, this.oy + 700 + 30), ty = bot - 29;
     if (sim.phase === 'ready') {
-      const canHint = (this.fails[this.no] || 0) >= 2 && st.hint.length > 0, s = this.hint ? (st.help ? '흰 점선대로 긋고, 모이면 하품하세요' : '흰 점선을 따라 그어 보세요') : st.tip || '선을 그으면 피라니아가 나와요', x1 = canHint ? 60 : 14;
+      const canHint = (this.fails[this.no] || 0) >= 2 && st.hint.length > 0, s = this.hint ? (st.help ? '흰 점선대로 긋고, 노란 점선엔 덧긋고, 모이면 하품!' : '흰 점선대로 긋고, 노란 점선이 뜨면 덧그어요') : st.tip || '선을 그으면 피라니아가 나와요', x1 = canHint ? 60 : 14;
       rr(c, x1, ty - 18, 386 - x1, 36, 18); c.fillStyle = 'rgba(18,48,60,.78)'; c.fill(); txt(c, s, (x1 + 386) / 2, ty + 1, 18, '#fff', { max: 356 - x1 });
       if (canHint) this.icon('hint', 34, ty, 'bulb', () => { this.hint = !this.hint; });
     } else if (sim.phase === 'run') {
@@ -402,14 +443,16 @@ export class App {
       }
       if (ink >= 30 && !this.grafting) txt(c, '그어서 덧그리기', st.yawn ? 66 : 200, ty + 1, st.yawn ? 15 : 18, '#fff', { stroke: INK, sw: 5, max: 118 });
     }
-    if (sim.phase === 'run' && !sim.squad && !this.grafting && this.told < 3) { // 틈새꾼을 처음 만나는 동안만 알려 준다
+    const flash = this.flash && sim.t - this.flash.at < 1.8 && sim.phase === 'run' && !this.grafting ? this.flash.s : '';
+    if (sim.phase === 'run' && !flash && !sim.squad && !this.grafting && this.told < 3) { // 틈새꾼을 처음 만나는 동안만 알려 준다
       const f = sim.fish.find((q) => q.scout && q.scout.step === 1 && q.sleep <= 0); if (f && !this.warn) { this.warn = this.t; this.told++; } if (!f && this.t - this.warn > 1.6) this.warn = 0;
       if (this.warn) { rr(c, 28, 72, 344, 28, 14); c.fillStyle = 'rgba(74,44,150,.92)'; c.fill(); txt(c, '가면 쓴 녀석이 노려봐요! 그쪽 빈틈을 막아요', 200, 87, 16.5, '#fff', { max: 326 }); }
     }
-    if (sim.phase === 'run' && sim.squad && this.no <= 20 && !this.grafting) { // 처음 만나는 동안만 알려 준다
+    if (sim.phase === 'run' && !flash && sim.squad && this.no <= 20 && !this.grafting) { // 처음 만나는 동안만 알려 준다
       const m = sim.gauge >= 1 ? '모여서 들어올리려 해요! 지금 톡, 하품!' : '모여서 들어올리려 해요! 그 위로 덧그어요';
       rr(c, 28, 72, 344, 28, 14); c.fillStyle = 'rgba(200,80,20,.92)'; c.fill(); txt(c, m, 200, 87, 16.5, '#fff', { max: 326 });
     }
+    if (flash) { rr(c, 28, 72, 344, 28, 14); c.fillStyle = 'rgba(170,40,30,.94)'; c.fill(); txt(c, flash, 200, 87, 16.5, '#fff', { max: 326 }); }
     // 시작 글자
     if (this.intro < 1.9 && sim.phase === 'ready' && !this.raw.length) {
       const a = Math.min(1, this.intro * 5, (1.9 - this.intro) * 3), z = 1 + Math.max(0, 0.25 - this.intro) * 1.6, Y = this.oy + 300;
@@ -429,7 +472,7 @@ export class App {
     for (let k = 0; k < 3; k++) { const q = Math.max(0, Math.min(1, (u - 0.05 - k * 0.28) * 5)), on = !!(this.bits & (1 << k)); star(c, 200 + (k - 1) * 84, y + 100 - (k === 1 ? 8 : 0), 27, false); if (on && q > 0) star(c, 200 + (k - 1) * 84, y + 100 - (k === 1 ? 8 : 0), 27 * (1.5 - 0.5 * q), true); }
     const L: [string, string, boolean][] = [['끝까지 지키기', `${this.st.time}초`, true], ['잉크 아끼기', `${Math.round(this.sim.used)} 사용`, !!(this.bits & 2)], ['진주 지나가기', this.bits & 4 ? '찾았어요' : '아직', !!(this.bits & 4)]];
     L.forEach(([n, v, on], i) => { const Y = y + 154 + i * 27 + (i === 2 ? 18 : 0); star(c, 76, Y - 1, 8, on); txt(c, n, 94, Y, 18, INK, { align: 'left' }); txt(c, v, 336, Y, 18, on ? '#2c8a3a' : '#8a96a0', { align: 'right' }); if (i === 1) txt(c, `${this.st.par} 이하로 쓰면 별을 받아요`, 336, Y + 20, 14.5, '#5b6d78', { align: 'right' }); });
-    this.button('next', 60, y + 256, 176, 56, this.no === STAGE_COUNT ? '단계 고르기' : '다음 단계', ['#5cc04a', '#2a7a24'], () => this.next(), 25);
+    this.button('next', 60, y + 256, 176, 56, this.waiting ? '선물 받기!' : this.no === STAGE_COUNT ? '단계 고르기' : '다음 단계', ['#5cc04a', '#2a7a24'], () => this.next(), 25);
     this.button('again', 250, y + 256, 90, 56, '다시', ['#2fb5d8', '#12708f'], () => this.retry(), 21);
     c.restore();
   }

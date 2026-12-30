@@ -1,4 +1,4 @@
-// 배경음악. 모두 이 게임을 위해 새로 지은 가락이다. 악보를 글로 적고, 파형으로 미리 구워 되풀이한다.
+// 배경음악 아홉 곡. 모두 이 게임을 위해 새로 지은 가락이다. 악보를 글로 적고, 파형으로 미리 구워 되풀이한다.
 //  층: base(반주) lead(가락) beat(막는 동안의 장단) tense(위급할 때) crew(피라니아가 힘을 합칠 때)
 //  층마다 따로 구워서, 놀이 상황에 따라 크기만 바꾼다. beat·tense·crew는 네 마디짜리 짧은 되풀이다.
 import { DRUM, hz, INST, midi, SR } from './synth.ts';
@@ -6,7 +6,7 @@ import type { Wave } from './synth.ts';
 
 export type Layer = 'base' | 'lead' | 'beat' | 'tense' | 'crew';
 export const LAYERS: Layer[] = ['base', 'lead', 'beat', 'tense', 'crew'];
-export type ThemeId = 'title' | 'river' | 'kelp' | 'ruin' | 'cave' | 'storm' | 'gems' | 'stars';
+export type ThemeId = 'title' | 'river' | 'kelp' | 'ruin' | 'cave' | 'storm' | 'reef' | 'gems' | 'stars';
 /** 가락 한 줄. 마디는 |로 가른다. "g4:2"는 두 칸, "."은 쉼. unit은 한 칸이 몇 스텝인지 */
 interface Tune { inst: string; g: number; unit: number; s: string; up?: number; /** 울림: [스텝, 크기, 횟수] */ echo?: [number, number, number] }
 /** 화음을 따라가는 반주. 숫자는 화음의 몇째 음, x는 한꺼번에, 마디마다 pat을 돌려 쓴다 */
@@ -75,6 +75,16 @@ export const THEMES: Record<ThemeId, Theme> = {
     hits: { base: [{ drum: 'tom', g: 0.3, pat: ['x.......x.......'] }, { drum: 'shake', g: 0.12, pat: ['x.x.x.x.x.x.x.x.'] }],
       beat: [{ drum: 'kick', g: 0.52, pat: ['x...x...x...x...'] }, { drum: 'snare', g: 0.26, pat: ['....x.......x...', '....x.......x..o', '....x.......x...', '....x..o..o.x.oo'] }, { drum: 'hat', g: 0.17, pat: ['..x...x...x...x.'] }],
       tense: [{ drum: 'tom2', g: 0.4, pat: ['x..x..x.x..x..x.', 'x..x..x.x.x.x.xx'] }, { drum: 'hat', g: 0.2, pat: ['xoxoxoxoxoxoxoxo'] }, { drum: 'block2', g: 0.24, pat: ['x.x.x.x.x.x.x.x.'] }], crew: CREW('tom', 'snare') } },
+  reef: { name: '가시 산호 행진', bpm: 132, beats: 4, sub: 4, key: 5,
+    chords: 'Dm Dm Gm A Dm Bb Gm A F C Gm Dm Bb Gm A Dm',
+    tunes: [
+      { inst: 'marimba', g: 0.44, unit: 2, s: 'd5 . f5 a5 . f5 d5 . | e5 f5 . d5 a4:2 . . | g5 . bb5 a5 g5 . d5 . | e5 . c#5 e5 a5:2 . . | d5 . f5 a5 . d6 a5 . | bb5 . a5 f5 d5:2 . . | g5 a5 bb5 . g5 . d5 g5 | a5:3 . e5 c#5 a4 . | c6:2 a5 . f5 . a5 . | g5:2 e5 . c5 . e5 g5 | bb5 . a5 g5 . d5 g5 . | f5 e5 d5 . a4:2 . . | d5 . f5 bb5 . a5 f5 . | g5 . d5 g5 bb5 . a5 g5 | a5 . g5 e5 c#5 . e5 . | d5:3 . a4 . d5 .' },
+      { inst: 'brass', g: 0.15, unit: 2, s: '.:8 | .:8 | .:8 | .:8 | .:8 | .:8 | .:8 | .:8 | a4:4 c5:4 | g4:4 e5:4 | d5:4 bb4:4 | a4:6 .:2 | f4:4 d5:4 | d5:4 bb4:4 | c#5:4 e5:4 | d5:6 .:2' },
+    ],
+    comps: [{ inst: 'pizz', g: 0.28, oct: 4, unit: 2, pat: ['. x . x . x . x', '. x . x . x x .'] }, { inst: 'bass', g: 0.48, oct: 2, unit: 2, pat: ['0:2 . 0 2:2 . .', '0:2 . 0 2 . 1 .'] }],
+    hits: { base: [{ drum: 'block', g: 0.13, pat: ['..o..o....o..o..'] }, { drum: 'tom', g: 0.24, pat: ['x.......x.......'] }],
+      beat: [{ drum: 'kick', g: 0.5, pat: ['x...x...x...x...', 'x...x...x..ox...'] }, { drum: 'clap', g: 0.2, pat: ['....x.......x...'] }, { drum: 'shake', g: 0.16, pat: ['x.o.x.o.x.o.x.oo'] }],
+      tense: [{ drum: 'tom2', g: 0.38, pat: ['x..x..x.x..x..x.'] }, { drum: 'block2', g: 0.28, pat: ['x.x.x.x.x.x.x.xx'] }, { drum: 'hat', g: 0.2, pat: ['xoxoxoxoxoxoxoxo'] }], crew: CREW('tom', 'clap') } },
   gems: { name: '반짝이 동굴', bpm: 124, beats: 4, sub: 4, key: 7,
     chords: 'Cmaj7 D Bm Em Cmaj7 D G G Am Bm Cmaj7 D Em C D G',
     tunes: [{ inst: 'box', g: 0.4, unit: 2, echo: [3, 0.28, 1], s: 'e5 g5 b5 . g5 . e5 . | f#5 a5 . f#5 d5:2 . . | d5 f#5 b5 . a5 . f#5 . | g5:3 . e5 . b4 . | c5 e5 g5 . b5 . g5 . | a5 . f#5 . d5 f#5 a5 . | b5:3 . g5 . d5 . | g5:2 . d5 b4:2 . . | c5 . e5 . a5 . e5 . | d5 . f#5 . b5 . f#5 . | e5 . g5 . b5 . g5 . | a5:2 f#5 . d5:2 . . | b5 . g5 . e5 g5 b5 . | c6 . g5 . e5 g5 c6 . | a5 . f#5 a5 . f#5 d5 . | g5:3 . . . d5 .' }],
@@ -89,7 +99,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     comps: [{ inst: 'kalimba', g: 0.24, oct: 3, unit: 2, pat: ['0 2 3 4 3 2', '0 2 3 5 3 2'] }, { inst: 'pad', g: 0.18, oct: 3, unit: 12, pat: ['x'] }],
     hits: { base: [{ drum: 'drop2', g: 0.08, pat: ['............', '..........o.', '............', '......o.....'] }] } },
 };
-export const CHAPTER_THEME: ThemeId[] = ['river', 'kelp', 'ruin', 'cave', 'storm'];
+export const CHAPTER_THEME: ThemeId[] = ['river', 'ruin', 'cave', 'storm', 'reef'];
 
 // ───── 악보 읽기
 const CH: Record<string, number[]> = { '': [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 7, 10], m7: [0, 3, 7, 10], maj7: [0, 4, 7, 11] };

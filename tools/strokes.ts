@@ -1,8 +1,9 @@
 // 모의 플레이어가 긋는 선. 사람이 그을 법한 모양(지붕, 울타리, 바구니, 다리)을 무작위로 만든다.
 import type { Pt, Stage } from '../src/game/types.ts';
-import { DT, Sim } from '../src/game/sim.ts';
-import { extend, length, smooth, blockedAt } from '../src/game/stroke.ts';
+import { DT, rng, Sim } from '../src/game/sim.ts';
+import { extend, length, smooth, blockedAt, MIN_LEN } from '../src/game/stroke.ts';
 import type { Solid } from '../src/game/physics.ts';
+import { advise, follow } from '../src/game/coach.ts';
 
 export type Rnd = () => number;
 export interface Shape { cx: number; cy: number; rx: number; ry: number; a0: number; sw: number; p: number; tail0: number; tail1: number; rot: number }
@@ -71,3 +72,27 @@ export function play(st: Stage, line: Pt[], skill: Skill = {}): { win: boolean; 
 /** 하품까지 쓰는 선은 누르는 때가 조금씩 달라도 이겨야 한다(하품은 운이 섞이므로). 이긴 비율을 돌려준다 */
 export const LATES = [0.1, 0.17, 0.24, 0.31, 0.35, 0.42, 0.49, 0.56, 0.63, 0.7];
 export const steady = (st: Stage, line: Pt[]) => LATES.filter((late) => play(st, line, { yawn: true, late }).win).length / LATES.length;
+
+// ───── 사람처럼 막는 플레이어: 선을 긋고, 1.2초마다 빈틈이나 닳은 곳에 덧긋고, 급하면 하품한다
+/** hands를 끄면 처음 그은 선만 믿는다 */
+export function human(st: Stage, path: Pt[], hands = true, wait = 1.2): Sim | null {
+  const s = new Sim(st), l = follow(path, st, s.w.solids, st.ink, MIN_LEN); if (!l) return null;
+  s.start(l, length(l)); let w = 0, next = wait;
+  while (s.phase === 'run') {
+    s.step(); s.events.length = 0; const q = s.squad;
+    w = s.gauge >= 1 && ((q && (q.t > 0.25 || q.phase === 'heave')) || s.danger < 14) ? w + DT : 0; if (w > 0.35) { s.yawn(); w = 0; }
+    if (hands && s.t > next) { const a = s.inkLeft > (st.tough ? 40 : 60) ? advise(s) : null, g = a && follow(a.path, st, s.w.solids, s.inkLeft, 14, s.hippo); if (g) s.graft(g, length(g)); next = s.t + wait; }
+  }
+  return s;
+}
+/** 하마 둘레에 대충 친 동그라미 */
+export const ring = (r: Rnd, h: Pt): Pt[] => { const rx = R(r, 42, 60), ry = rx * R(r, 0.9, 1.1), a0 = r() * 6.28, dir = r() < 0.5 ? 1 : -1, cx = h.x + R(r, -5, 5), cy = h.y + R(r, -5, 5); return Array.from({ length: 61 }, (_, i) => { const a = a0 + dir * 6.28 * i / 60; return { x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry }; }); };
+/** 손떨림 e칸으로 힌트를 따라 그은 선 */
+export const shake = (p: Pt[], r: Rnd, e: number): Pt[] => { const ox = R(r, -0.7, 0.7) * e, oy = R(r, -0.7, 0.7) * e, a = r() * 6.28, b = r() * 6.28, n = p.length; return p.map((q, i) => ({ x: q.x + ox + Math.sin(i / n * 9 + a) * e * 0.5, y: q.y + oy + Math.sin(i / n * 7 + b) * e * 0.5 })); };
+export const pts = (h: number[]): Pt[] => { const p: Pt[] = []; for (let i = 0; i < h.length; i += 2) p.push({ x: h[i], y: h[i + 1] }); return p; };
+/** 한 번에 깨는 비율. how: 동그라미 치기, 힌트 따라 긋기 */
+export function chance(st: Stage, how: 'ring' | 'hint', n: number, seed = 5, hands = true): number {
+  const r = rng(seed + st.id * 977), hint = pts(st.hint); let w = 0;
+  for (let k = 0; k < n; k++) { const s = human(st, how === 'ring' ? ring(r, st.hippo) : shake(hint, r, 8), hands); if (s?.phase === 'won') w++; }
+  return w / n;
+}
